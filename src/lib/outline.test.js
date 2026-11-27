@@ -1310,3 +1310,39 @@ describe('部分消し', () => {
     expect(first.width).toBe(4)
   })
 })
+
+import { splitLinks, linkPaste } from './outline.js'
+
+describe('行の中のリンク', () => {
+  it('[文字](URL) は、文字を見せてリンクにする', () => {
+    expect(splitLinks('前 [ここ](https://example.com/a) 後')).toEqual([
+      { text: '前 ' }, { text: 'ここ', href: 'https://example.com/a' }, { text: ' 後' },
+    ])
+  })
+
+  it('そのまま書いた URL も、押せるようにする', () => {
+    expect(splitLinks('みる https://example.com/b')).toEqual([
+      { text: 'みる ' }, { text: 'https://example.com/b', href: 'https://example.com/b' },
+    ])
+  })
+
+  it('リンクが無ければ、そのまま1つ', () => {
+    expect(splitLinks('ただの文字')).toEqual([{ text: 'ただの文字' }])
+  })
+
+  it('いくつあっても切り出す', () => {
+    const got = splitLinks('[a](https://x.test/1) と [b](https://x.test/2)')
+    expect(got.filter((p) => p.href)).toHaveLength(2)
+  })
+
+  it('選んだ文字に URL を貼ると、その文字がリンクになる', () => {
+    expect(linkPaste('資料を見る', 0, 3, 'https://x.test/doc')).toEqual({
+      text: '[資料を](https://x.test/doc)見る', caret: 25,
+    })
+  })
+
+  it('何も選んでいなければ、URL をそのまま入れる', () => {
+    const got = linkPaste('メモ', 2, 2, 'https://x.test/p')
+    expect(got.text).toBe('メモhttps://x.test/p')
+  })
+})

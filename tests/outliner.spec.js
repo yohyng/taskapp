@@ -2013,3 +2013,89 @@ test.describe("#タグを押す", () => {
     await expect(page.locator("[data-row] textarea")).toHaveCount(0);
   });
 });
+
+test.describe("行の中のリンク", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("taskspace-outline-v1", JSON.stringify([
+      { id: "a", text: "資料は [ここ](https://example.com/doc) にある" },
+      { id: "b", text: "そのまま https://example.com/raw" },
+      { id: "c", text: "ふつうの行" },
+    ])));
+    await page.reload();
+    await page.waitForSelector("header");
+    await open(page);
+  });
+
+  test("[文字](URL) は、文字だけ見せてリンクになる", async ({ page }) => {
+    const link = page.locator('[data-row="a"] [data-link]');
+    await expect(link).toHaveText("ここ");
+    await expect(link).toHaveAttribute("href", "https://example.com/doc");
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(page.locator('[data-row="a"]')).toContainText("資料は");
+  });
+
+  test("そのまま書いた URL も押せる", async ({ page }) => {
+    await expect(page.locator('[data-row="b"] [data-link]')).toHaveAttribute("href", "https://example.com/raw");
+  });
+
+  test("リンクを押しても、その行は書き始めにならない", async ({ page }) => {
+    await page.locator('[data-row="a"] [data-link]').click({ modifiers: ["Alt"] });
+    await expect(page.locator('[data-row="a"] textarea')).toHaveCount(0);
+  });
+
+  test("選んだ文字に URL を貼ると、リンクになる", async ({ page }) => {
+    await page.locator('[data-row="c"] [data-row-text]').click();
+    const area = page.locator('[data-row="c"] textarea');
+    await expect(area).toBeVisible();
+    await area.evaluate((el) => el.setSelectionRange(0, 4));   // 「ふつうの」を選ぶ
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText("https://example.com/new");
+    });
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(area).toHaveValue("[ふつうの](https://example.com/new)行");
+  });
+});
+
+test.describe("画像をコピーする", () => {
+  test.beforeEach(async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.addInitScript(() => localStorage.setItem("taskspace-outline-v1", JSON.stringify([
+      { id: "a", text: `${location.origin}/icon-512.png` },
+      { id: "b", text: "ただのメモ" },
+    ])));
+    await page.reload();
+    await page.waitForSelector("header");
+    await open(page);
+  });
+
+  test("⋯ から、画像として持ち出せる", async ({ page }) => {
+    await page.locator('[data-row="a"] [data-row-menu]').click();
+    await page.locator('[data-row="a"] [data-row-copy-image]').click();
+    await expect(page.locator("[data-outline-note]")).toContainText("画像をコピーしました");
+    // 置き場に画像が載っている
+    const types = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read();
+      return items.flatMap((item) => item.types);
+    });
+    expect(types).toContain("image/png");
+  });
+
+  test("ふつうの行には、その口は出ない", async ({ page }) => {
+    await page.locator('[data-row="b"] [data-row-menu]').click();
+    await expect(page.locator('[data-row="b"] [data-row-copy-image]')).toHaveCount(0);
+  });
+
+  test("まとめてコピーすると、画像の行は絵のまま載る", async ({ page }) => {
+    await page.locator('[data-row="a"] [data-row-text]').click({ modifiers: ["ControlOrMeta"] });
+    await page.locator('[data-row="b"] [data-row-text]').click({ modifiers: ["ControlOrMeta"] });
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.locator("[data-outline-note]")).toContainText("2件をコピーしました");
+    const html = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read();
+      const found = items.find((item) => item.types.includes("text/html"));
+      return found ? (await (await found.getType("text/html")).text()) : "";
+    });
+    expect(html).toContain("<img");
+    expect(html).toContain("ただのメモ");
+  });
+});

@@ -7,8 +7,8 @@ import {
   moveSibling, deleteNodeSafe, deleteNodeKeepChildren, updateNode,
   countChars, hasStoredBody, truncateTitle,
   flattenTree, buildTree, mergeOutline, prepareOutlineChange, outlineRowSignature,
-  indentMany, outdentMany, removeMany, patchMany, textOf, rangeBetween, collectFavorites,
-  collectAllTags, hashtagAtCursor, tagSuggestions, applyTag, splitTags, addMemoUnderDate,
+  indentMany, outdentMany, removeMany, patchMany, rangeBetween, collectFavorites,
+  collectAllTags, hashtagAtCursor, tagSuggestions, applyTag, splitTags, splitLinks, linkPaste, addMemoUnderDate,
   groupByDate, fillDates, imageUrlOf, applyRemoteRows, inboxPlan,
 } from "./lib/outline";
 import { loadOutlineRows, loadOutlineRevisions, saveOutlineRows, saveOutlineRowsCas, outlineCasChanges, recoverOutlineOperationResults, clearOutlineRows, isOutlineTableMissing, outlineTableSql, absentOutlineColumns, outlineColumnsSql, subscribeOutline, supabaseReady } from "./lib/db";
@@ -22,6 +22,7 @@ import {
   outlineCheckpoint, readOutlineSnapshot, chooseOutlineSnapshot, changedOutlineRows,
   queueOutlineRows, resolveOutlineRevisions, prepareOutlineOperation, freezeOutlineOperation, acknowledgeOutlineRows, pendingOutlineIds, replayOutlineRows, queuedOutlineChanges,
 } from "./lib/outline-checkpoint";
+import { copyImage, copyRows } from "./lib/clipboard";
 import { readDriveSetting, writeDriveSetting, hasDrive, uploadToDrive, pingDrive, backupToDrive, hoursSinceBackup, lastBackupAt } from "./lib/drive";
 
 const QUIET_SYNC_STATES = new Set(["checking", "waiting", "sending", "saving", "synced"]);
@@ -1071,6 +1072,25 @@ function Marked({ text, query, onTag }) {
       ? <mark key={i} className="rounded bg-amber-300/30 px-px text-inherit">{p.text}</mark>
       : <span key={i}>{p.text}</span>));
   }
+  // リンクを先に切り出し、その外側で #タグ を見る
+  const chunks = splitLinks(text);
+  if (chunks.some((c) => c.href)) {
+    return chunks.map((c, i) => (c.href
+      ? <a
+          key={`link-${i}`}
+          data-link={c.href}
+          href={c.href}
+          target="_blank"
+          rel="noreferrer"
+          title={c.href}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          className="text-sky-300/90 underline decoration-dotted underline-offset-2 transition hover:text-sky-200"
+        >
+          {c.text}
+        </a>
+      : <Marked key={`plain-${i}`} text={c.text} query={query} onTag={onTag} />));
+  }
   const parts = splitTags(text);
   if (parts.length === 1 && !parts[0].tag) return text;
   return parts.map((p, i) => (p.tag
@@ -1685,9 +1705,22 @@ export default function Outliner() {
   async function bulkCopy() {
     const ids = orderedPick();
     if (!ids.length) return;
+    // 画像の行は、絵としても持ち出す（貼り先で画像のまま出せるように）
+    const parts = ids.map((id) => {
+      const node = pathTo(listed, id)?.at(-1);
+      const image = imageUrlOf(node?.text || "");
+      return image ? { image } : { text: node?.text || "" };
+    });
     try {
-      await navigator.clipboard.writeText(textOf(listed, ids));
-      setNote(`${ids.length}件をコピーしました`);
+      if (ids.length === 1 && parts[0].image) {
+        const how = await copyImage(parts[0].image);
+        setNote(how === "image" ? "画像をコピーしました"
+          : how === "html" ? "画像の場所をコピーしました（貼り先で絵になります）"
+            : "コピーできませんでした");
+        return;
+      }
+      const how = await copyRows(parts);
+      setNote(`${ids.length}件をコピーしました${how === "html" ? "（画像は絵のまま）" : ""}`);
     } catch { setNote("コピーできませんでした"); }
   }
 
@@ -2681,9 +2714,18 @@ alter table outline_nodes disable row level security;
                   onKeyDown={(e) => onKeyDown(e, node)}
                   onPaste={(e) => {
                     const file = imageFrom(e.clipboardData);
-                    if (!file) return;           // 文字の貼り付けは、これまで通り
+                    if (file) { e.preventDefault(); putImage(file, node); return; }
+                    // URL を貼ったときは、選んでいる文字をリンクにする
+                    const dropped = (e.clipboardData?.getData("text/plain") || "").trim();
+                    const area = e.currentTarget;
+                    if (!/^https?:\/\/\S+$/.test(dropped) || area.selectionStart === area.selectionEnd) return;
                     e.preventDefault();
-                    putImage(file, node);
+                    const got = linkPaste(node.text, area.selectionStart, area.selectionEnd, dropped);
+                    typeText(node.id, got.text);
+                    requestAnimationFrame(() => {
+                      const live = document.querySelector(`[data-row="${node.id}"] textarea`);
+                      live?.setSelectionRange(got.caret, got.caret);
+                    });
                   }}
                   onDrop={(e) => {
                     const file = imageFrom(e.dataTransfer);
@@ -2821,6 +2863,21 @@ alter table outline_nodes disable row level security;
                   <button onClick={() => { setMenuId(null); patch(node.id, { favorite: !node.favorite }); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-neutral-300 hover:bg-white/[0.07]">
                     <Star className="h-3 w-3" /> {node.favorite ? "お気に入り解除" : "お気に入り"}
                   </button>
+                  {imageUrlOf(node.text) && (
+                    <button
+                      data-row-copy-image
+                      onClick={async () => {
+                        setMenuId(null);
+                        const how = await copyImage(imageUrlOf(node.text));
+                        setNote(how === "image" ? "画像をコピーしました"
+                          : how === "html" ? "画像の場所をコピーしました（貼り先で絵になります）"
+                            : "コピーできませんでした");
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-neutral-300 hover:bg-white/[0.07]"
+                    >
+                      ⧉ 画像としてコピー
+                    </button>
+                  )}
                   {imageUrlOf(node.text) && (
                     <button
                       data-row-edit-url

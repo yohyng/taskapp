@@ -1037,3 +1037,33 @@ export function inboxPlan({ count, waited = 0 } = {}) {
   const window = count >= INBOX_MANY ? 1000 : 250;
   return { mode: "apply", delay: Math.max(0, Math.min(window, window - waited)) };
 }
+
+// --- 行の中のリンク ---
+
+// [文字](URL) と、そのまま書いた URL を切り出す。
+// タスク側と同じ書き方にそろえてあるので、貼り合わせても崩れない。
+const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s]+)/g;
+
+export function splitLinks(text) {
+  const s = String(text ?? "");
+  const out = [];
+  let at = 0;
+  LINK_RE.lastIndex = 0;
+  for (let m = LINK_RE.exec(s); m; m = LINK_RE.exec(s)) {
+    if (m.index > at) out.push({ text: s.slice(at, m.index) });
+    if (m[3]) out.push({ text: m[3], href: m[3] });
+    else out.push({ text: m[1], href: m[2] });
+    at = m.index + m[0].length;
+  }
+  if (at < s.length) out.push({ text: s.slice(at) });
+  return out.length ? out : [{ text: s }];
+}
+
+// 選んでいるところに URL を貼ったら、その文字をリンクにする。
+// 何も選んでいなければ、URL をそのまま入れる。
+export function linkPaste(text, start, end, url) {
+  const s = String(text ?? "");
+  const label = s.slice(start, end);
+  const piece = label ? `[${label}](${url})` : url;
+  return { text: s.slice(0, start) + piece + s.slice(end), caret: start + piece.length };
+}
