@@ -155,7 +155,7 @@ export async function bigPut(key, value) {
 const node = (id, text) => ({
   id, text, children: [],
   favorite: false, collapsed: false, completed: false,
-  date: null, headingLevel: null, textColor: null, bgColor: null, imageWidth: null,
+  date: null, headingLevel: null, textColor: null, bgColor: null, imageWidth: null, note: null,
   createdAt: "2026-10-21T00:00:00.000Z",
   updatedAt: "2026-10-21T00:00:00.000Z",
 });
@@ -165,7 +165,7 @@ const asRows = (nodes, parentId = null) => nodes.flatMap((node, sortOrder) => [{
   id: node.id, parentId, sortOrder, text: node.text,
   collapsed: node.collapsed, completed: node.completed, favorite: node.favorite,
   date: node.date, headingLevel: node.headingLevel,
-  textColor: node.textColor, bgColor: node.bgColor, imageWidth: node.imageWidth,
+  textColor: node.textColor, bgColor: node.bgColor, imageWidth: node.imageWidth, note: node.note ?? null,
   createdAt: node.createdAt, updatedAt: node.updatedAt,
 }, ...asRows(node.children || [], node.id)]);
 

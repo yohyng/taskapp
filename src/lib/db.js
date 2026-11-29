@@ -451,6 +451,7 @@ export function outlineTableSql() {
   text_color    text,
   bg_color      text,
   image_width   integer,
+  note          text,
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
@@ -458,6 +459,7 @@ create index if not exists outline_nodes_parent_idx on outline_nodes (parent_id,
 -- すでに表を作ってあるときは、こちらだけで足りる
 alter table outline_nodes add column if not exists date text;
 alter table outline_nodes add column if not exists image_width integer;
+alter table outline_nodes add column if not exists note text;
 -- ほかの端末の変化を、すぐ受け取るため
 alter table outline_nodes replica identity full;
 alter publication supabase_realtime add table outline_nodes;`
@@ -521,6 +523,7 @@ function outlineRowToNode(r) {
     textColor: r.text_color ?? null,
     bgColor: r.bg_color ?? null,
     imageWidth: r.image_width ?? null,
+    note: r.note ?? null,
     createdAt: r.created_at ?? null,
     updatedAt: r.updated_at ?? null,
   }
@@ -528,7 +531,7 @@ function outlineRowToNode(r) {
 
 // 置き場にまだ無い列（あとから足したもの）。
 // 列が無いまま送ると upsert がまるごと断られ、端末どうしの同期が止まる。
-const OUTLINE_OPTIONAL = ['date', 'image_width', 'heading_level', 'text_color', 'bg_color']
+const OUTLINE_OPTIONAL = ['date', 'image_width', 'note', 'heading_level', 'text_color', 'bg_color']
 let outlineAbsent = new Set()
 
 export function absentOutlineColumns() {
@@ -536,7 +539,7 @@ export function absentOutlineColumns() {
 }
 
 const OUTLINE_COLUMN_TYPE = {
-  date: 'text', image_width: 'integer', heading_level: 'integer', text_color: 'text', bg_color: 'text',
+  date: 'text', image_width: 'integer', note: 'text', heading_level: 'integer', text_color: 'text', bg_color: 'text',
 }
 
 // 足りない列だけを足す SQL（表はもうある、というとき用）
@@ -581,6 +584,7 @@ function outlineNodeToFullRow(n) {
     text_color: n.textColor ?? null,
     bg_color: n.bgColor ?? null,
     image_width: n.imageWidth ?? null,
+    note: n.note ?? null,
     created_at: n.createdAt || new Date().toISOString(),
     updated_at: n.updatedAt || new Date().toISOString(),
   }

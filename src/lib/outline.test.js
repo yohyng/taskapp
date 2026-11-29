@@ -1346,3 +1346,62 @@ describe('行の中のリンク', () => {
     expect(got.text).toBe('メモhttps://x.test/p')
   })
 })
+
+import { splitRich, wrapRich, hideDone } from './outline.js'
+
+describe('行の中の飾り', () => {
+  it('太字・斜体・取り消し・コードを切り出す', () => {
+    expect(splitRich('**ふとく** と *ななめ* と ~~消し~~ と `code`')).toEqual([
+      { text: 'ふとく', mark: 'bold' }, { text: ' と ' },
+      { text: 'ななめ', mark: 'italic' }, { text: ' と ' },
+      { text: '消し', mark: 'strike' }, { text: ' と ' },
+      { text: 'code', mark: 'code' },
+    ])
+  })
+
+  it('飾りが無ければ、そのまま1つ', () => {
+    expect(splitRich('ただの文字')).toEqual([{ text: 'ただの文字' }])
+  })
+
+  it('選んだところを包む', () => {
+    expect(wrapRich('あいうえお', 1, 3, 'bold')).toEqual({ text: 'あ**いう**えお', caret: 7 })
+  })
+
+  it('もう一度押すと、外す（外側に印があるとき）', () => {
+    expect(wrapRich('あ**いう**えお', 3, 5, 'bold')).toEqual({ text: 'あいうえお', caret: 3 })
+  })
+
+  it('印ごと選んでいても、外せる', () => {
+    expect(wrapRich('あ**いう**えお', 1, 7, 'bold')).toEqual({ text: 'あいうえお', caret: 3 })
+  })
+
+  it('知らない飾りは、何もしない', () => {
+    expect(wrapRich('あいう', 0, 2, 'rainbow')).toEqual({ text: 'あいう', caret: 2 })
+  })
+})
+
+describe('完了した行を隠す', () => {
+  const tree = [
+    { id: 'a', text: 'のこる', completed: false, children: [
+      { id: 'a1', text: 'すんだ子', completed: true, children: [] },
+      { id: 'a2', text: 'まだの子', completed: false, children: [] },
+    ] },
+    { id: 'b', text: 'すんだ親', completed: true, children: [
+      { id: 'b1', text: 'まだの孫', completed: false, children: [] },
+    ] },
+  ]
+
+  it('完了した行は出さない', () => {
+    expect(hideDone(tree).map((n) => n.id)).toEqual(['a'])
+  })
+
+  it('完了した行の下も、一緒に隠れる', () => {
+    const got = hideDone(tree)
+    expect(got[0].children.map((n) => n.id)).toEqual(['a2'])
+  })
+
+  it('元の木は触らない', () => {
+    hideDone(tree)
+    expect(tree[0].children).toHaveLength(2)
+  })
+})

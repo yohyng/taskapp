@@ -2099,3 +2099,84 @@ test.describe("画像をコピーする", () => {
     expect(html).toContain("ただのメモ");
   });
 });
+
+test.describe("WorkFlowy に寄せたところ", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("taskspace-outline-v1", JSON.stringify([
+      { id: "a", text: "**ふとい** と *ななめ* と `code`" },
+      { id: "b", text: "すんだ行", completed: true },
+      { id: "c", text: "ふつうの行" },
+    ])));
+    await page.reload();
+    await page.waitForSelector("header");
+    await open(page);
+  });
+  const gear = async (page) => {
+    await page.locator("[data-outline-view]").click();
+    await expect(page.locator("[data-view-panel]")).toBeVisible();
+  };
+
+  test("太字・斜体・コードが、飾りとして出る", async ({ page }) => {
+    const row = page.locator('[data-row="a"]');
+    await expect(row.locator("strong")).toHaveText("ふとい");
+    await expect(row.locator("em")).toHaveText("ななめ");
+    await expect(row.locator("code")).toHaveText("code");
+    // 印そのものは見せない
+    await expect(row).not.toContainText("**");
+  });
+
+  test("⌘B で、選んだところを太くできる", async ({ page }) => {
+    await page.locator('[data-row="c"] [data-row-text]').click();
+    const area = page.locator('[data-row="c"] textarea');
+    await area.evaluate((el) => el.setSelectionRange(0, 4));
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect(area).toHaveValue("**ふつうの**行");
+    // もう一度で外れる
+    await area.evaluate((el) => el.setSelectionRange(2, 6));
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect(area).toHaveValue("ふつうの行");
+  });
+
+  test("済んだものを隠せる", async ({ page }) => {
+    await expect(page.locator('[data-row="b"]')).toBeVisible();
+    await gear(page);
+    await page.locator("[data-hide-done]").click();
+    await expect(page.locator('[data-row="b"]')).toHaveCount(0);
+    await expect(page.locator('[data-row="c"]')).toBeVisible();
+    // 消えたのではなく、伏せているだけ
+    expect(await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem("taskspace-outline-v1"));
+      return (Array.isArray(saved) ? saved : saved.nodes).length;
+    })).toBe(3);
+  });
+
+  test("補足を書くと、行の下に小さく出る", async ({ page }) => {
+    await page.locator('[data-row="c"] [data-row-menu]').click();
+    await page.locator('[data-row="c"] [data-row-add-note]').click();
+    await page.keyboard.type("ここに補足");
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-row="c"] [data-row-note]')).toHaveText("ここに補足");
+    await expect.poll(() => page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem("taskspace-outline-v1"));
+      return (Array.isArray(saved) ? saved : saved.nodes).find((n) => n.id === "c")?.note;
+    })).toBe("ここに補足");
+  });
+
+  test("⌘⇧Enter でも補足へ移れる", async ({ page }) => {
+    await page.locator('[data-row="c"] [data-row-text]').click();
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
+    await expect(page.locator('[data-row="c"] [data-row-note-input]')).toBeVisible();
+  });
+
+  test("補足を空にすると、消える", async ({ page }) => {
+    await page.locator('[data-row="c"] [data-row-text]').click();
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
+    await page.keyboard.type("いちど書く");
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-row="c"] [data-row-note]')).toBeVisible();
+    await page.locator('[data-row="c"] [data-row-note]').click();
+    await page.locator('[data-row="c"] [data-row-note-input]').fill("");
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-row="c"] [data-row-note]')).toHaveCount(0);
+  });
+});

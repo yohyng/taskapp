@@ -8,7 +8,8 @@ import {
   countChars, hasStoredBody, truncateTitle,
   flattenTree, buildTree, mergeOutline, prepareOutlineChange, outlineRowSignature,
   indentMany, outdentMany, removeMany, patchMany, rangeBetween, collectFavorites,
-  collectAllTags, hashtagAtCursor, tagSuggestions, applyTag, splitTags, splitLinks, linkPaste, addMemoUnderDate,
+  collectAllTags, hashtagAtCursor, tagSuggestions, applyTag, splitTags, splitLinks, linkPaste,
+  splitRich, wrapRich, hideDone, addMemoUnderDate,
   groupByDate, fillDates, imageUrlOf, applyRemoteRows, inboxPlan,
 } from "./lib/outline";
 import { loadOutlineRows, loadOutlineRevisions, saveOutlineRows, saveOutlineRowsCas, outlineCasChanges, recoverOutlineOperationResults, clearOutlineRows, isOutlineTableMissing, outlineTableSql, absentOutlineColumns, outlineColumnsSql, subscribeOutline, supabaseReady } from "./lib/db";
@@ -43,7 +44,7 @@ export function OutlineDataProvider({ value, api, children }) {
 }
 
 const OUTLINE_VIEW_KEY = "taskspace-outline-view";
-const DEFAULT_VIEW = { fontSize: 14, align: "left", typewriter: false, anchor: 0.6, immersive: false };
+const DEFAULT_VIEW = { fontSize: 14, align: "left", typewriter: false, anchor: 0.6, immersive: false, hideDone: false };
 const readView = () => {
   try { return { ...DEFAULT_VIEW, ...JSON.parse(localStorage.getItem(OUTLINE_VIEW_KEY) || "{}") }; }
   catch { return { ...DEFAULT_VIEW }; }
@@ -1092,7 +1093,7 @@ function Marked({ text, query, onTag }) {
       : <Marked key={`plain-${i}`} text={c.text} query={query} onTag={onTag} />));
   }
   const parts = splitTags(text);
-  if (parts.length === 1 && !parts[0].tag) return text;
+  if (parts.length === 1 && !parts[0].tag) return <Rich text={text} />;
   return parts.map((p, i) => (p.tag
     ? <button
         key={i}
@@ -1106,7 +1107,20 @@ function Marked({ text, query, onTag }) {
       >
         {p.text}
       </button>
-    : <span key={i}>{p.text}</span>));
+    : <Rich key={i} text={p.text} />));
+}
+
+// 太字・斜体・取り消し・コード。書き方は WorkFlowy と同じ。
+function Rich({ text }) {
+  const parts = splitRich(text);
+  if (parts.length === 1 && !parts[0].mark) return parts[0].text;
+  return parts.map((p, i) => {
+    if (!p.mark) return <span key={i}>{p.text}</span>;
+    if (p.mark === "bold") return <strong key={i} className="font-semibold">{p.text}</strong>;
+    if (p.mark === "italic") return <em key={i}>{p.text}</em>;
+    if (p.mark === "strike") return <s key={i} className="opacity-60">{p.text}</s>;
+    return <code key={i} className="rounded bg-white/10 px-1 py-px text-[0.92em]">{p.text}</code>;
+  });
 }
 
 // アウトライン（Quietliner）。
@@ -1160,6 +1174,7 @@ export default function Outliner() {
   const [zoomId, setZoomId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [menuId, setMenuId] = useState(null);
+  const [noteId, setNoteId] = useState(null);     // 補足を書いている行
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState([]);     // まとめて選んだ行
   const [tagHint, setTagHint] = useState(null); // { id, items, at }  #タグの候補
@@ -1319,7 +1334,11 @@ export default function Outliner() {
   });
 
   const searching = query.trim().length > 0;
-  const filtered = useMemo(() => (searching ? filterByQuery(shown, query) : shown), [shown, query, searching]);
+  const filtered = useMemo(() => {
+    const got = searching ? filterByQuery(shown, query) : shown;
+    // 済んだものを隠す（WorkFlowy の Completed: hidden と同じ）
+    return view.hideDone ? hideDone(got) : got;
+  }, [shown, query, searching, view.hideDone]);
   // 日付ビューでは、年＞年/月＞年/月/日 に組み直して見せる（元の木は触らない）
   const listed = useMemo(() => {
     if (!dateView) return filtered;
@@ -1844,6 +1863,27 @@ export default function Outliner() {
       if (e.key === "Escape") { e.preventDefault(); setTagHint(null); return; }
     }
 
+    // ⌘B / ⌘I / ⌘E で、選んだところを飾る（WorkFlowy と同じ）
+    if (meta && !e.altKey && ["b", "i", "e"].includes(e.key.toLowerCase())) {
+      e.preventDefault();
+      const mark = { b: "bold", i: "italic", e: "code" }[e.key.toLowerCase()];
+      const got = wrapRich(value, selStart, selEnd, mark);
+      typeText(node.id, got.text);
+      requestAnimationFrame(() => {
+        const live = document.querySelector(`[data-row="${node.id}"] textarea`);
+        live?.setSelectionRange(got.caret, got.caret);
+      });
+      return;
+    }
+
+    // ⌘⇧Enter で、その行の補足へ移る（WorkFlowy の note）
+    if (meta && e.shiftKey && e.key === "Enter") {
+      e.preventDefault();
+      setEditingId(null);
+      setNoteId(node.id);
+      return;
+    }
+
     // Ctrl/⌘+Enter で完了を切り替える
     if (meta && e.key === "Enter") {
       e.preventDefault();
@@ -2250,6 +2290,21 @@ export default function Outliner() {
               </>}</div>
 
               <button
+                data-hide-done
+                onClick={() => setView({ hideDone: !view.hideDone })}
+                className={classNames(
+                  "mb-1 flex w-full items-center justify-between rounded border px-2 py-1.5 text-[11px] transition",
+                  view.hideDone ? "border-accent-400/40 bg-accent-400/10 text-accent-200" : "border-white/10 text-neutral-400 hover:bg-white/[0.07]",
+                )}
+              >
+                <span>済んだものを隠す</span>
+                <span className="text-[10px]">{view.hideDone ? "ON" : "OFF"}</span>
+              </button>
+              <div className="mb-2 text-[10px] leading-relaxed text-neutral-600">
+                完了にした行を、その下ごと伏せます。消えるわけではありません。
+              </div>
+
+              <button
                 data-immersive
                 onClick={() => setView({ immersive: !view.immersive })}
                 className={classNames(
@@ -2648,7 +2703,8 @@ alter table outline_nodes disable row level security;
                 } : {}),
               }}
               className={classNames(
-                "group/row relative flex items-start gap-1 rounded py-[3px] pr-1 transition-opacity duration-500 hover:bg-white/[0.03]",
+                "group/row relative rounded py-[3px] pr-1 transition-opacity duration-500 hover:bg-white/[0.03]",
+                "flex flex-wrap items-start gap-1",
                 drag?.id === node.id && "opacity-40",
                 pickedSet.has(node.id) && "bg-accent-400/15 ring-1 ring-accent-400/30",
                 // フォーカスモード：いま打っている行のまわりだけ残す
@@ -2816,6 +2872,39 @@ alter table outline_nodes disable row level security;
                 </div>
               )}
 
+              {(noteId === node.id || node.note) && !node.virtual && (
+                <div className="order-last w-full pl-5" style={{ paddingLeft: INDENT }}>
+                  {noteId === node.id ? (
+                    <textarea
+                      autoFocus
+                      data-row-note-input
+                      rows={1}
+                      value={node.note || ""}
+                      onChange={(event) => {
+                        patch(node.id, { note: event.target.value || null });
+                        event.target.style.height = "auto";
+                        event.target.style.height = `${event.target.scrollHeight}px`;
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") { event.preventDefault(); setNoteId(null); }
+                        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); setNoteId(null); edit(node.id, -1); }
+                      }}
+                      onBlur={() => setNoteId((cur) => (cur === node.id ? null : cur))}
+                      placeholder="補足を書く（Esc で戻る）"
+                      className="w-full resize-none bg-transparent px-1 text-[0.86em] leading-relaxed text-neutral-400 outline-none placeholder:text-neutral-700"
+                    />
+                  ) : (
+                    <div
+                      data-row-note
+                      onClick={() => { setNoteId(node.id); setEditingId(null); }}
+                      className="cursor-text whitespace-pre-wrap break-words px-1 text-[0.86em] leading-relaxed text-neutral-400"
+                    >
+                      <Rich text={node.note} />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div
                 data-row-actions
                 className={classNames(
@@ -2862,6 +2951,13 @@ alter table outline_nodes disable row level security;
                   </button>
                   <button onClick={() => { setMenuId(null); patch(node.id, { favorite: !node.favorite }); }} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-neutral-300 hover:bg-white/[0.07]">
                     <Star className="h-3 w-3" /> {node.favorite ? "お気に入り解除" : "お気に入り"}
+                  </button>
+                  <button
+                    data-row-add-note
+                    onClick={() => { setMenuId(null); setNoteId(node.id); }}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-neutral-300 hover:bg-white/[0.07]"
+                  >
+                    ¶ {node.note ? "補足を直す" : "補足を書く"}
                   </button>
                   {imageUrlOf(node.text) && (
                     <button

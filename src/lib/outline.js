@@ -57,6 +57,8 @@ export function ensureNode(input) {
     headingLevel: input?.headingLevel ? Number(input.headingLevel) : null,
     textColor: input?.textColor || null,
     bgColor: input?.bgColor || null,
+    // 行の下に書く補足（WorkFlowy の note）。小さく薄く出す。
+    note: typeof input?.note === "string" && input.note ? input.note : null,
     // 画像の行の幅（px）。掴んで変えたぶんを覚えておく。
     imageWidth: Number.isFinite(Number(input?.imageWidth)) && Number(input?.imageWidth) > 0
       ? Math.round(Number(input.imageWidth)) : null,
@@ -635,6 +637,7 @@ export function outlineRow(node, parentId = null, sortOrder = 0) {
       textColor: node.textColor ?? null,
       bgColor: node.bgColor ?? null,
       imageWidth: node.imageWidth ?? null,
+      note: node.note ?? null,
       createdAt: node.createdAt || null,
       updatedAt: node.updatedAt || null,
   };
@@ -659,6 +662,7 @@ export function buildTree(rows) {
       textColor: r.textColor ?? null,
       bgColor: r.bgColor ?? null,
       imageWidth: r.imageWidth ?? null,
+      note: r.note ?? null,
       __parentId: r.parentId ?? null,
       __sortOrder: Number.isFinite(r.sortOrder) ? r.sortOrder : 0,
     });
@@ -1066,4 +1070,58 @@ export function linkPaste(text, start, end, url) {
   const label = s.slice(start, end);
   const piece = label ? `[${label}](${url})` : url;
   return { text: s.slice(0, start) + piece + s.slice(end), caret: start + piece.length };
+}
+
+// --- 行の中の飾り（太字・斜体・取り消し・コード） ---
+
+// WorkFlowy と同じ書き方にそろえる。保存はただの文字のまま。
+//   **太字**  *斜体*  ~~取り消し~~  `コード`
+const RICH_RE = /\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|`([^`\n]+)`/g;
+
+export function splitRich(text) {
+  const s = String(text ?? "");
+  const out = [];
+  let at = 0;
+  RICH_RE.lastIndex = 0;
+  for (let m = RICH_RE.exec(s); m; m = RICH_RE.exec(s)) {
+    if (m.index > at) out.push({ text: s.slice(at, m.index) });
+    if (m[1] !== undefined) out.push({ text: m[1], mark: "bold" });
+    else if (m[2] !== undefined) out.push({ text: m[2], mark: "italic" });
+    else if (m[3] !== undefined) out.push({ text: m[3], mark: "strike" });
+    else out.push({ text: m[4], mark: "code" });
+    at = m.index + m[0].length;
+  }
+  if (at < s.length) out.push({ text: s.slice(at) });
+  return out.length ? out : [{ text: s }];
+}
+
+export const RICH_MARKS = { bold: "**", italic: "*", strike: "~~", code: "`" };
+
+// 選んでいるところを、飾りで包む／外す（⌘B などで使う）
+export function wrapRich(text, start, end, mark) {
+  const pad = RICH_MARKS[mark];
+  if (!pad) return { text, caret: end };
+  const s = String(text ?? "");
+  const inside = s.slice(start, end);
+  // すでに包んであれば外す
+  const before = s.slice(Math.max(0, start - pad.length), start);
+  const after = s.slice(end, end + pad.length);
+  if (before === pad && after === pad) {
+    return {
+      text: s.slice(0, start - pad.length) + inside + s.slice(end + pad.length),
+      caret: end - pad.length,
+    };
+  }
+  if (inside.startsWith(pad) && inside.endsWith(pad) && inside.length > pad.length * 2) {
+    const bare = inside.slice(pad.length, -pad.length);
+    return { text: s.slice(0, start) + bare + s.slice(end), caret: start + bare.length };
+  }
+  return { text: `${s.slice(0, start)}${pad}${inside}${pad}${s.slice(end)}`, caret: end + pad.length * 2 };
+}
+
+// 完了した行を隠す（その下にぶら下がるものも一緒に隠れる）
+export function hideDone(nodes) {
+  return nodes
+    .filter((node) => !node.completed)
+    .map((node) => ({ ...node, children: hideDone(node.children || []) }));
 }
