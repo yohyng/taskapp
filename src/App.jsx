@@ -768,7 +768,7 @@ function useSelection() {
 }
 
 // Notion 風のブロック入力。Enter で下に新規ブロック、その直後に編集状態へ入る。
-const BlockEditContext = React.createContext({ addBlockBelow: null, markForEdit: null, pendingEditId: null, claimPendingEdit: null, pendingKeepsText: null });
+const BlockEditContext = React.createContext({ addBlockBelow: null, markForEdit: null, pendingEditId: null, claimPendingEdit: null, pendingKeepsText: null, pendingCaret: null });
 function useBlockEdit() {
   return React.useContext(BlockEditContext);
 }
@@ -3078,17 +3078,22 @@ function App() {
   // 2つ開くと、片方が blur したときに「空なので削除」が走ってブロックごと消える。
   const pendingClaimRef = useRef(null);
   const pendingKeepTextRef = useRef(false);
+  // 開き直したあとにカーソルを置く位置。行ごと作り直されると各ブロックの
+  // ref は道連れになるので、受け渡しはここに預ける。
+  const pendingCaretRef = useRef(null);
   const blockEditValue = useMemo(() => ({
     addBlockBelow,
     // 自分で作ったブロックを編集状態で開きたいとき（ページの末尾追加など）
     // keepText: すでに中身のあるブロックを開くとき（↑↓ で移ってきたときなど）。
     // 既定は空で開く＝Enter で作ったばかりの空ブロック向け。
-    markForEdit: (id, keepText = false) => {
+    markForEdit: (id, keepText = false, caret = null) => {
       pendingClaimRef.current = null;
       pendingKeepTextRef.current = !!keepText;
+      pendingCaretRef.current = caret;
       setPendingEditId(id);
     },
     pendingKeepsText: () => pendingKeepTextRef.current,
+    pendingCaret: () => pendingCaretRef.current,
     pendingEditId,
     claimPendingEdit: (id) => {
       if (pendingEditId !== id || pendingClaimRef.current === id) return false;
@@ -5465,7 +5470,7 @@ function useTaskBlock({
   onMoveBlock,    // Alt+Shift+↑↓: 並びを入れ替える
   onDuplicate,    // Cmd+D: ブロックを複製する
 }) {
-  const { addBlockBelow, markForEdit, pendingEditId, claimPendingEdit, pendingKeepsText } = useBlockEdit();
+  const { addBlockBelow, markForEdit, pendingEditId, claimPendingEdit, pendingKeepsText, pendingCaret } = useBlockEdit();
   const { selectedIds, toggleTask, selectRange, noteAnchor, selectMany } = useSelection();
   const slashCtx = useSlash();
   const { types } = useBlockTypes();
@@ -5552,6 +5557,19 @@ function useTaskBlock({
     // 既定は空（Enter で作ったばかりのブロック）。中身のあるブロックを
     // 開くときだけ保つ。無条件に空にすると自動保存が中身を消す。
     setDraft(pendingKeepsText?.() ? (task.title || "") : "");
+    // Tab の字下げで開き直したときは、押す直前に居た位置へカーソルを戻す。
+    // autoFocus の focusEnd が末尾へ送ったあとに当てたいので1拍置く。
+    const caret = pendingCaret?.();
+    if (caret != null) {
+      const at = caret;
+      setTimeout(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        const pos = Math.min(at, el.value.length);
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }, 0);
+    }
   }, [pendingEditId, task.id]);
 
   useEffect(() => {
@@ -5855,7 +5873,11 @@ function useTaskBlock({
     if (e.key === "Tab" && onTab) {
       e.preventDefault();
       e.stopPropagation();
-      onTab(e, { draft, setEditing });
+      // 字下げすると行が別の親の下へ移り、要素ごと作り直される。
+      // 編集を閉じるとカーソルも消えるので、同じ行を編集状態で開き直す。
+      const at = el.selectionStart;
+      const keepEditing = () => markForEdit?.(task.id, true, at);
+      onTab(e, { draft, setEditing, keepEditing });
     }
   }
 
@@ -7844,7 +7866,7 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
         // 長押しメニューを出したときはクリック扱いにしない
         clickGuard={() => longPressActive.current}
         // このビューだけ、兄弟を並び順から引いて親子を決める
-        onTab={(e, { draft, setEditing }) => {
+        onTab={(e, { draft, keepEditing }) => {
           const titleClean = normalizeTitle(draft);
           const titlePatch = titleClean && titleClean !== task.title ? { title: titleClean } : {};
           const patchOnly = () => { if (Object.keys(titlePatch).length) upsertTask({ id: task.id, ...titlePatch }); };
@@ -7865,7 +7887,7 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
           } else {
             patchOnly();
           }
-          setEditing(false);
+          keepEditing();
         }}
         extraProps={{
           onPointerDown: handlePointerDown,
@@ -8518,12 +8540,14 @@ function TrayTask({ task, listNumber, depth = 0, toggleDone, upsertTask, removeT
         setSelectedTaskId={setSelectedTaskId}
         // タイトルを確定してから親子を変える。同じ tick で2回書くと
         // 後の書き込みが前を消すので、間に1フレーム挟む。
-        onTab={(e, { draft, setEditing }) => {
+        onTab={(e, { draft, keepEditing }) => {
           const isShift = e.shiftKey;
           const clean = draft.trim();
           if (clean && clean !== task.title) upsertTask({ id: task.id, title: clean });
-          setEditing(false);
-          setTimeout(() => { if (isShift) onOutdent?.(); else onIndent?.(); }, 0);
+          setTimeout(() => {
+            if (isShift) onOutdent?.(); else onIndent?.();
+            keepEditing();
+          }, 0);
         }}
         rowClassName={(b) => classNames(
           "flex items-start gap-1 rounded px-1.5 py-1 text-[12.5px] transition",
@@ -8633,12 +8657,12 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         // 7days だけは、空ブロックを消したら前の行を編集状態で末尾にカーソルを置いて開く
         onDeleteEmpty={(id) => onDeleteFocusPrev?.(id)}
         onEmptyBlur={() => removeTask?.(task.id)}
-        onTab={(e, { draft, setEditing }) => {
+        onTab={(e, { draft, keepEditing }) => {
           const isShift = e.shiftKey;
           const clean = (draft || "").trim();
           if (clean && clean !== task.title) upsertTask?.({ id: task.id, title: clean });
-          setEditing(false);
           if (isShift) onOutdent?.(); else onIndent?.();
+          keepEditing();
         }}
         setSelectedTaskId={setSelectedTaskId}
         extraProps={{ "data-daytask": "true" }}
