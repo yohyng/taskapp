@@ -117,7 +117,9 @@ test.describe("ブロック入力", () => {
     expect(back).toBe(first);
   });
 
-  test("空ブロックでBackspaceを押すと削除され前のブロックに移る", async ({ page }) => {
+  // 消したあとは、前の行を「書ける状態」で開く。選ぶだけだと、
+  // 続きを打つのに掴み直しが要る（子の行から親へ戻るときも同じ）。
+  test("空ブロックでBackspaceを押すと削除され前のブロックが書ける状態になる", async ({ page }) => {
     const before = (await storedTasks(page)).length;
 
     await block(page, "a-solo").locator("div.cursor-pointer").first().dblclick();
@@ -127,9 +129,7 @@ test.describe("ブロック入力", () => {
 
     await page.keyboard.press("Backspace");
     await expect.poll(async () => (await storedTasks(page)).length).toBe(before);
-    expect(
-      await page.evaluate(() => document.activeElement?.hasAttribute("data-task-id"))
-    ).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("TEXTAREA");
   });
 
   // 日付つきのプレーンタスクは 7days と TRAY の両方に描画される。

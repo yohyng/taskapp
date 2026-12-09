@@ -773,6 +773,19 @@ function useBlockEdit() {
   return React.useContext(BlockEditContext);
 }
 
+// トグルの開閉。見た目だけの設定なので端末内に持ち、画面をまたいで分け合う。
+// 本文・TRAY・7days・一覧のどこで閉じても、同じ行は同じ状態で出る。
+const ToggleFoldContext = React.createContext({ foldedIds: null, toggleFold: null });
+function useToggleFold() {
+  return React.useContext(ToggleFoldContext);
+}
+// この行が「閉じたトグル」か。子を描くかどうかの判断に使う。
+function useFolded(task) {
+  const { foldedIds } = useToggleFold();
+  const { types } = useBlockTypes();
+  return !!types[blockTypeOf(task, types)]?.toggle && !!foldedIds?.has(task.id);
+}
+
 // コマンドの呼び出し文字。日本語入力のままでも打てるよう全角も受ける。
 const SLASH_TRIGGERS = ["/", "／", "；", ";"];
 function isSlashTrigger(ch) {
@@ -1025,6 +1038,21 @@ function App() {
   const [quickCategory, setQuickCategory] = useState(boot.categories[0]?.key || "NOMLAB");
   const [quickProject, setQuickProject] = useState("空間シンクタンク");
   const [collapsed, setCollapsed] = useState({});
+  // トグルの開閉は全ビュー共通。以前は本文（BlockArea）だけが持っていたので、
+  // TRAY や 7days でトグルにしても開閉できなかった。
+  const [foldedIds, setFoldedIds] = useState(() => {
+    try { return new Set(JSON.parse(localStorage.getItem("taskspace-page-collapsed") || "[]")); }
+    catch { return new Set(); }
+  });
+  const toggleFold = useCallback((id) => {
+    setFoldedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      try { localStorage.setItem("taskspace-page-collapsed", JSON.stringify([...next])); } catch { /* quota */ }
+      return next;
+    });
+  }, []);
+  const toggleFoldValue = useMemo(() => ({ foldedIds, toggleFold }), [foldedIds, toggleFold]);
   // 知らせは Sonner に任せる。重ねて出せて、押して閉じられて、
   // 待つあいだも出せる。呼び名は setToast のまま（呼び出しが90か所あるので）。
   function setToast(msg, options) {
@@ -4014,6 +4042,7 @@ function App() {
     <SelectionContext.Provider value={selectionValue}>
     <SlashContext.Provider value={slashValue}>
     <BlockEditContext.Provider value={blockEditValue}>
+    <ToggleFoldContext.Provider value={toggleFoldValue}>
     <DndContext sensors={sensors} collisionDetection={taskFirstCollision} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
     {/* 画面の高さに収める。はみ出した分は、下の枠それぞれの中で転がす。 */}
     <div data-app-root className="flex h-[100dvh] flex-col overflow-hidden ts-bg ts-text" style={{ fontFamily: appFontCss }}>
@@ -4856,6 +4885,7 @@ function App() {
       {activeDrag?.type === "project" && <div className="whitespace-nowrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-xs font-semibold ts-text shadow-2xl opacity-95">{activeDrag.project}</div>}
     </DragOverlay>
     </DndContext>
+    </ToggleFoldContext.Provider>
     </BlockEditContext.Provider>
     </SlashContext.Provider>
     </SelectionContext.Provider>
@@ -5607,28 +5637,18 @@ function useTaskBlock({
   function removeAndLeave() {
     const cur = cardRef.current;
     setEditing(false);
-    // onDeleteEmpty は「前の行」を一覧から引くので、消す前に呼ぶ
-    if (onDeleteEmpty) {
-      onDeleteEmpty(task.id, cur);
-      removeTask?.(task.id);
-    } else {
-      // 消したあとだと cur は DOM から外れていて、隣が引けない。
-      // 行き先は消す前に決めておく。
-      const all = Array.from(document.querySelectorAll("[data-task-id][tabindex]"));
-      const prevId = all[all.indexOf(cur) - 1]?.getAttribute("data-task-id") || null;
-      removeTask?.(task.id);
-      // 描き直しで要素が作り直されることがあるので、id で引き直して当てる。
-      // 混んでいると1回では間に合わないので、数回ぶんだけ待つ。
-      if (prevId) {
-        let tries = 0;
-        const land = () => {
-          const el = document.querySelector(`[data-task-id="${prevId}"][tabindex]`);
-          if (el) { el.focus(); return; }
-          if (tries++ < 5) requestAnimationFrame(land);
-        };
-        requestAnimationFrame(land);
-      }
-    }
+    // 消したあとだと cur は DOM から外れていて、隣が引けない。
+    // 行き先は消す前に決めておく。画面に並んでいる順の1つ上なので、
+    // 子の先頭から消したときは親が行き先になる。
+    const all = Array.from(document.querySelectorAll("[data-task-id][tabindex]"));
+    const prevId = all[all.indexOf(cur) - 1]?.getAttribute("data-task-id") || null;
+    // 自前の行き先を持つビュー（7days）には先に任せる。
+    // 子の行は向こうの一覧（ルートだけ）に居らず false が返るので、
+    // そのときは画面の並びから引いた1つ上へ戻す。
+    const handled = onDeleteEmpty ? onDeleteEmpty(task.id, cur) !== false : false;
+    removeTask?.(task.id);
+    // 消えた行の跡で宙ぶらりんにならないよう、1つ上を書ける状態で開く。
+    if (!handled && prevId) markForEdit?.(prevId, true);
   }
 
   // カードにフォーカスがある状態でのキー操作（Notion のブロック選択に相当）
@@ -6453,19 +6473,8 @@ function BlockArea({
   dayDeps,
 }) {
   const { markForEdit } = useBlockEdit();
-  // トグルの開閉は見た目の設定なので端末内だけに持つ
-  const [collapsed, setCollapsed] = useState(() => {
-    try { return new Set(JSON.parse(localStorage.getItem("taskspace-page-collapsed") || "[]")); }
-    catch { return new Set(); }
-  });
-  const toggleCollapse = useCallback((id) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      try { localStorage.setItem("taskspace-page-collapsed", JSON.stringify([...next])); } catch { /* quota */ }
-      return next;
-    });
-  }, []);
+  // トグルの開閉は画面共通の持ちもの（App 側）から借りる
+  const { foldedIds: collapsed, toggleFold: toggleCollapse } = useToggleFold();
 
   const blocks = useMemo(() => {
     const order = new Map(tasks.map((t, i) => [t.id, i]));
@@ -7263,6 +7272,11 @@ function TaskBlock({
   const b = useTaskBlock(blockOptions);
   const task = blockOptions.task;
   const patchTask = blockOptions.upsertTask;
+  // 開閉のやり方を渡されていないビューは、画面共通の持ちものを使う。
+  // ここが無いと、本文以外ではトグルの三角を押しても何も起きなかった。
+  const { foldedIds, toggleFold } = useToggleFold();
+  const folded = onToggleCollapse ? collapsed : !!foldedIds?.has(task.id);
+  const foldRow = onToggleCollapse || toggleFold;
   const { types } = useBlockTypes();
   const kind = blockTypeOf(task, types);
   const cfg = types[kind];
@@ -7378,11 +7392,11 @@ function TaskBlock({
         <BlockGutter block={b} compact={compactGutter} task={task} onDuplicate={onDuplicateBlock} />
         {cfg.toggle && (
           <button
-            onClick={(e) => { e.stopPropagation(); onToggleCollapse?.(task.id); }}
-            title={collapsed ? "開く" : "閉じる"}
+            onClick={(e) => { e.stopPropagation(); foldRow?.(task.id); }}
+            title={folded ? "開く" : "閉じる"}
             className="mt-0.5 shrink-0 text-neutral-500 transition hover:text-neutral-200"
           >
-            {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            {folded ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
         )}
         {cfg.code && (
@@ -7805,7 +7819,9 @@ function focusEnd(el) {
 
 function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], childrenOf, depth, collapsed, setCollapsed, upsertTask, removeTask, toggleDone, toggleWeek, toggleToday, selectedTaskId, setSelectedTaskId, handleDropOnTask, moveWeeklyTask, compact = false, projectsByCategory, categories, selectMode = false }) {
   const hasChildren = children.length > 0;
-  const isCollapsed = collapsed[task.id];
+  // 自前のたたみ方と、トグルブロックの開閉。どちらで閉じても子は隠す。
+  const folded = useFolded(task);
+  const isCollapsed = collapsed[task.id] || folded;
   const selected = selectedTaskId === task.id;
   const parent = task.parentId && taskMap ? taskMap.get(task.parentId) : null;
   const [contextMenu, setContextMenu] = useState(null); // { x, y }
@@ -8522,6 +8538,8 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
 }
 
 function TrayTask({ task, listNumber, depth = 0, toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, onIndent, onOutdent, childrenOf, selectMode = false }) {
+  // トグルにして閉じているあいだは、ぶら下がりを隠す
+  const folded = useFolded(task);
   const isDone = task.status === "完了";
   const children = childrenOf?.(task.id) || [];
 
@@ -8584,7 +8602,7 @@ function TrayTask({ task, listNumber, depth = 0, toggleDone, upsertTask, removeT
           </div>
         )}
       />
-      {children.map((child, idx) => (
+      {!folded && children.map((child, idx) => (
         <TrayTask
           key={child.id}
           listNumber={numberedIndex(children, idx)}
@@ -8614,6 +8632,8 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   const tone = categoryTone(task.category);
   const isDone = task.status === "完了";
   const children = childrenOf?.(task.id) || [];
+  // トグルにして閉じているあいだは、ぶら下がりを隠す
+  const folded = useFolded(task);
   const { markForEdit } = useBlockEdit();
 
   // 本文と同じ操作感にするぶん、ブロックの操作も同じだけ用意する。
@@ -8630,8 +8650,12 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   const mergeBack = (t, draft) => {
     const prev = siblings[idx - 1];
     if (!prev) {
-      // 前がいないときは、空なら消えるだけ（Notion と同じ）
-      if (!String(draft || "").trim()) removeTask?.(t.id);
+      // 前の兄弟がいないときは、空なら消えるだけ（Notion と同じ）。
+      // ただし子の先頭なら、親へカーソルを戻してそのまま書き続けられるようにする。
+      if (!String(draft || "").trim()) {
+        removeTask?.(t.id);
+        if (t.parentId) markForEdit?.(t.parentId, true);
+      }
       return;
     }
     const merged = (prev.title || "") + (draft || "");
@@ -8655,7 +8679,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         autoFocusEnd={autoFocusEnd}
         onFocusEndDone={onFocusEndDone}
         // 7days だけは、空ブロックを消したら前の行を編集状態で末尾にカーソルを置いて開く
-        onDeleteEmpty={(id) => onDeleteFocusPrev?.(id)}
+        onDeleteEmpty={(id) => onDeleteFocusPrev?.(id) === true}
         onEmptyBlur={() => removeTask?.(task.id)}
         onTab={(e, { draft, keepEditing }) => {
           const isShift = e.shiftKey;
@@ -8706,7 +8730,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
           <div className={classNames("mt-0.5 truncate text-[9px]", task.category ? tone.accent : "text-neutral-500")}>{task.project}</div>
         )}
       />
-      {children.map((child, i) => (
+      {!folded && children.map((child, i) => (
         <DayTask
           key={child.id}
           listNumber={numberedIndex(children, i)}
@@ -8824,9 +8848,13 @@ function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = fals
     ? [...plainTasks, ...allProjectTasks]
     : [...plainTasks, ...projectGroups.flatMap((g) => g.items)];
 
+  // 行き先を決められたかを返す。ここに載っているのはルートだけなので、
+  // 子の行は呼び出し側（画面の並びの1つ上＝親）に任せる。
   const handleDeleteFocusPrev = (taskId) => {
     const idx = flatRoots.findIndex((t) => t.id === taskId);
-    if (idx > 0) setFocusEndId(flatRoots[idx - 1].id);
+    if (idx <= 0) return false;
+    setFocusEndId(flatRoots[idx - 1].id);
+    return true;
   };
 
   function makeIndent(taskId) {
