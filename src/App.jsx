@@ -1376,6 +1376,18 @@ function App() {
     const pointerBelowMiddle = () =>
       pointer && over.rect ? pointer.y > over.rect.top + over.rect.height / 2 : isBottomHalf();
 
+    // 7days の行は、上下の端なら「その前後に差し込む」、真ん中なら「子にする」。
+    // 端は細すぎると狙えないので、行の高さの35%（上限14px）を帯にする。
+    function dayDropEdge() {
+      if (!over.rect) return 0;
+      const r = over.rect;
+      const y = pointer ? pointer.y : r.top + r.height / 2;
+      const band = Math.min(r.height * 0.35, 14);
+      if (y < r.top + band) return -1;
+      if (y > r.bottom - band) return 1;
+      return 0;
+    }
+
     // トグルの真ん中に落としたら、その中に入れる。
     // 上下の端に落としたときは、これまで通り前後に並べる。
     function dropsInsideToggle() {
@@ -1533,13 +1545,18 @@ function App() {
       return;
     }
 
-    // Task → 別タスク(7Days内) : 親子化（プロジェクトにも反映）
+    // Task → 別タスク(7Days内) : 真ん中なら親子化、上下の端ならその前後に差し込む
     if (src.type === "task" && dst.type === "task-in-day" && src.id !== dst.id) {
       const target = taskMap.get(dst.id);
       const dragged = taskMap.get(src.id);
       if (!target || !dragged) return;
       // 循環防止：対象が自分の子孫なら無視
       if (collectDescendantIds(src.id).includes(dst.id)) return;
+      const edge = dayDropEdge();
+      if (edge) {
+        moveDayTask(src.id, dst.id, edge > 0);
+        return;
+      }
       if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
       // 親の category/project を継承し、子として紐付け。scheduledDate はクリア（親配下に表示）
       upsertTask({ id: src.id, parentId: dst.id, category: target.category, project: target.project, scheduledDate: "", today: false, thisWeek: false, ...OUT_OF_PAGE });
@@ -2449,6 +2466,36 @@ function App() {
       })
     );
     setToast("Today内で上下に並び替えました");
+  }
+
+  // 7days の行を、落とした相手の前後に差し込む。
+  // その日の並びは tasks の並び順そのものなので、配列の上で動かす。
+  // 置き場所（日・親・プロジェクト）は相手に揃える。隣に入れたのに
+  // 別の日や別の束に残ると、並べ替えたつもりが消えたように見える。
+  function moveDayTask(dragId, targetId, after) {
+    if (!dragId || !targetId || dragId === targetId) return;
+    commitTasks((prev) => {
+      const moved = prev.find((t) => t.id === dragId);
+      if (!moved) return prev;
+      const rest = prev.filter((t) => t.id !== dragId);
+      const to = rest.findIndex((t) => t.id === targetId);
+      if (to < 0) return prev;
+      const target = rest[to];
+      const next = [...rest];
+      next.splice(after ? to + 1 : to, 0, {
+        ...moved,
+        parentId: target.parentId ?? null,
+        scheduledDate: target.parentId ? "" : (target.scheduledDate || ""),
+        category: target.category || "",
+        project: target.project || "",
+        plain: !!target.plain,
+        today: false,
+        thisWeek: false,
+        ...OUT_OF_PAGE,
+      });
+      return next;
+    });
+    setToast(after ? "下に差し込みました" : "上に差し込みました");
   }
 
   function moveProjectTask(dragId, targetId, insertBefore) {
@@ -5543,12 +5590,21 @@ function useTaskBlock({
 
   // 重ねているあいだ、どこに入るかを線で出す。指の位置で決めるので、
   // 実際に落ちる場所（handleDragEnd）と同じ基準になる。
+  // 7days の行は段組みを作らないので、左右ではなく上下だけで判断する。
+  const dayRow = dropData?.type === "task-in-day";
   const [dropHint, setDropHint] = useState(null);
   useEffect(() => {
     if (!isOver || !notionMode) { setDropHint(null); return; }
     function onMove(ev) {
       const r = cardRef.current?.getBoundingClientRect();
       if (!r) return;
+      // 上下の端なら前後へ差し込み、真ん中なら子にする（落とし先の計算と同じ帯）
+      if (dayRow) {
+        const band = Math.min(r.height * 0.35, 14);
+        if (ev.clientY < r.top + band) return setDropHint("top");
+        if (ev.clientY > r.bottom - band) return setDropHint("bottom");
+        return setDropHint("inside");
+      }
       const edge = Math.min(r.width * 0.3, 140);
       if (ev.clientX < r.left + edge) return setDropHint("left");
       if (ev.clientX > r.right - edge) return setDropHint("right");
@@ -5561,7 +5617,7 @@ function useTaskBlock({
     }
     window.addEventListener("pointermove", onMove);
     return () => window.removeEventListener("pointermove", onMove);
-  }, [isOver, notionMode, task.blockType]);
+  }, [isOver, notionMode, task.blockType, dayRow]);
 
   const setRefs = (el) => {
     dragRef(el);
@@ -8702,7 +8758,10 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
           b.editing ? "cursor-text" : "cursor-grab",
           b.isSelected && "bg-accent-500/[0.12] ring-1 ring-inset ring-accent-400/40",
           selectedTaskId === task.id && "bg-white/[0.09]",
-          b.isOver && "ring-1 ring-inset ring-cyan-300/40 bg-cyan-300/[0.06]",
+          // 子にするときだけ枠で囲む。前後に差し込むときは線を出すので、
+          // 両方出すとどちらに入るのか分からなくなる。
+          b.isOver && b.dropHint !== "top" && b.dropHint !== "bottom" && "ring-1 ring-inset ring-cyan-300/40 bg-cyan-300/[0.06]",
+          b.dropHint === "top" || b.dropHint === "bottom" ? "relative" : null,
           b.isDragging && "opacity-30",
         )}
         textareaClassName={() => "ts-row-text w-full resize-none overflow-hidden rounded border-b border-white/25 bg-transparent text-[12.5px] font-medium leading-[1.35] ts-text outline-none"}
