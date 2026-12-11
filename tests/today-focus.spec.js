@@ -174,6 +174,32 @@ test.describe("today の画面", () => {
     expect(shown).toBe(here);
   });
 
+  test("狭い枠でもヘッダーが崩れない（折りたたみの分割画面）", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({ tasks: [t("a", "きょうのやつ", { scheduledDate: d })] });
+    await page.setViewportSize({ width: 320, height: 800 });
+    await open(page);
+
+    const date = screen(page).locator("[data-today-date]");
+    const clock = screen(page).locator("[data-today-clock]");
+    const [dateBox, clockBox] = [await date.boundingBox(), await clock.boundingBox()];
+
+    // 日付と時計が同じ行にいて、重なっていない
+    expect(dateBox.x + dateBox.width).toBeLessThanOrEqual(clockBox.x + 1);
+    expect(Math.abs((dateBox.y + dateBox.height / 2) - (clockBox.y + clockBox.height / 2))).toBeLessThan(30);
+    // 日付は折り返さない（1行ぶんの高さ）
+    expect(dateBox.height).toBeLessThan(32);
+    // 時計と閉じるは残る
+    await expect(clock).toBeVisible();
+    await expect(screen(page).locator("[data-today-close]")).toBeVisible();
+    // 横にはみ出していない
+    const over = await page.evaluate(() => {
+      const el = document.querySelector("[data-today-focus-screen]");
+      return el.scrollWidth - el.clientWidth;
+    });
+    expect(over).toBeLessThanOrEqual(1);
+  });
+
   test("Esc と × で閉じる", async ({ page, seed }) => {
     await seed({ tasks: [] });
     await open(page);

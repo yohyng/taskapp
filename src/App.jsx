@@ -5162,15 +5162,17 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
       aria-label="today"
       className="fixed inset-0 z-[150] flex flex-col ts-bg ts-text"
     >
-      <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3">
-        <CalendarDays className="h-5 w-5 shrink-0 text-accent-300" />
-        <div className="min-w-0">
-          <div className="text-[18px] font-semibold">{dateLabel}</div>
-          <div data-today-left className="text-[13px] text-neutral-500">
+      {/* 折りたたみの分割画面など、狭い枠でも1行に収める。
+          日付は折り返さず、入らなければ端を省く。時計と札は縮めない。 */}
+      <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
+        <CalendarDays className="hidden h-5 w-5 shrink-0 text-accent-300 min-[380px]:block" />
+        <div className="min-w-0 flex-1">
+          <div data-today-date className="truncate whitespace-nowrap text-[15px] font-semibold sm:text-[18px]">{dateLabel}</div>
+          <div data-today-left className="whitespace-nowrap text-[12px] text-neutral-500 sm:text-[13px]">
             {left.length > 0 ? `${left.length} left` : "all done"}
           </div>
         </div>
-        <div data-today-clock className="ml-auto shrink-0 text-[26px] font-semibold leading-none tabular-nums">{clock}</div>
+        <div data-today-clock className="shrink-0 text-[20px] font-semibold leading-none tabular-nums sm:text-[26px]">{clock}</div>
         <span
           data-today-awake={awake}
           title={awake === "on" ? "開いているあいだ、画面を消しません"
@@ -5178,7 +5180,8 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
             : awake === "failed" ? "画面を保てませんでした"
             : "この機械では画面を保てません"}
           className={classNames(
-            "shrink-0 rounded-full border px-2.5 py-1 text-[11px] tracking-wide",
+            // いちばん狭いときは札を伏せる。時計と日付のほうが要る。
+            "hidden shrink-0 rounded-full border px-2.5 py-1 text-[11px] tracking-wide min-[480px]:inline-block",
             awake === "on" ? "border-accent-400/40 bg-accent-500/10 text-accent-200" : "border-white/10 text-neutral-500",
           )}
         >
@@ -5190,13 +5193,13 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
           onClick={onClose}
           title="Close (Esc)"
           aria-label="Close"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 text-neutral-400 transition hover:bg-white/10 hover:text-neutral-100"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/10 text-neutral-400 transition hover:bg-white/10 hover:text-neutral-100 sm:h-10 sm:w-10"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div data-block-area className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      <div data-block-area className="min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-4 sm:py-4">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-1">
           {roots.map((task, i) => (
             <DayTask
@@ -5233,7 +5236,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
         </div>
       </div>
 
-      <div className="border-t border-white/10 px-4 py-3">
+      <div className="border-t border-white/10 px-3 py-2.5 sm:px-4 sm:py-3">
         <div className="mx-auto flex w-full max-w-3xl gap-2">
           <input
             ref={inputRef}
@@ -5242,12 +5245,12 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") submitDraft(); }}
             aria-label="Add to today"
-            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3.5 py-3 text-[17px] outline-none"
+            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3 py-2.5 text-[15px] outline-none sm:px-3.5 sm:py-3 sm:text-[17px]"
           />
           <button
             type="button"
             onClick={submitDraft}
-            className="rounded-lg border border-accent-400/40 bg-accent-500/15 px-5 text-[15px] text-accent-300 transition hover:bg-accent-500/25"
+            className="shrink-0 rounded-lg border border-accent-400/40 bg-accent-500/15 px-4 text-[14px] text-accent-300 transition hover:bg-accent-500/25 sm:px-5 sm:text-[15px]"
           >
             Add
           </button>
@@ -9091,11 +9094,11 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         )}
         textareaClassName={() => classNames(
           "ts-row-text w-full resize-none overflow-hidden rounded border-b border-white/25 bg-transparent font-medium ts-text outline-none",
-          big ? "text-[22px] leading-snug" : "text-[12.5px] leading-[1.35]",
+          big ? "text-[18px] leading-snug sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
         )}
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
-          big ? "text-[22px] leading-snug" : "text-[12.5px] leading-[1.35]",
+          big ? "text-[18px] leading-snug sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
         )}
