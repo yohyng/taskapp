@@ -13,6 +13,14 @@ test.describe("起動の内訳", () => {
     await expect(box).toContainText(/\+\d+(\.\d+)?s/);
   });
 
+  test("ほかの窓と鍵の状態も見られる", async ({ page }) => {
+    await openSettings(page);
+    const box = page.locator("[data-boot-marks]");
+    // 1枚しか開いていなければ 0個。開いていれば、その数が出る。
+    await expect(box).toContainText("ほかの窓");
+    await expect(box).toContainText("0個");
+  });
+
   test("コピーのボタンがある", async ({ page }) => {
     await openSettings(page);
     await expect(page.locator("[data-boot-copy]")).toBeVisible();

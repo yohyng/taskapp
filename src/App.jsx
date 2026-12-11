@@ -5227,7 +5227,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
           ))}
           {roots.length === 0 && (
             <div className="rounded-xl border border-dashed border-white/15 p-8 text-center text-sm text-neutral-500">
-              今日のぶんはまだありません。
+              Nothing for today yet.
             </div>
           )}
         </div>
@@ -5241,15 +5241,15 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") submitDraft(); }}
-            placeholder="今日やることを足す"
-            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3.5 py-3 text-[17px] outline-none placeholder:text-neutral-600"
+            aria-label="Add to today"
+            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3.5 py-3 text-[17px] outline-none"
           />
           <button
             type="button"
             onClick={submitDraft}
             className="rounded-lg border border-accent-400/40 bg-accent-500/15 px-5 text-[15px] text-accent-300 transition hover:bg-accent-500/25"
           >
-            足す
+            Add
           </button>
         </div>
       </div>
