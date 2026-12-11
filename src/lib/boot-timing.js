@@ -10,8 +10,10 @@ function now() {
   return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
 }
 
-export function markBoot(label, ms, note = "") {
-  const mark = { label, at: now(), ms, note };
+// at は「いつ終わったか」。あとから足す記録（ページの取得など）は
+// 終わった時刻が分かっているので、そこを渡して並び順を合わせる。
+export function markBoot(label, ms, note = "", at = now()) {
+  const mark = { label, at, ms, note };
   marks.push(mark);
   if (marks.length > LIMIT) marks.shift();
   return mark;
@@ -48,4 +50,14 @@ export function formatBootMarks(list = marks) {
   return list
     .map((m) => `+${seconds(m.at - m.ms)} ${m.label} ${seconds(m.ms)}${m.note ? ` (${m.note})` : ""}`)
     .join("\n");
+}
+
+// ページそのものの取りこみ（HTML・JS）は、アプリが動き出す前の話なので
+// アプリ側では測れない。ブラウザが持っている記録から拾って並べる。
+export function markNavigation(perf = (typeof performance !== "undefined" ? performance : null)) {
+  const nav = perf?.getEntriesByType?.("navigation")?.[0];
+  if (!nav) return null;
+  markBoot("ページの取得", Math.max(0, nav.responseEnd - nav.startTime), `${Math.round((nav.transferSize || 0) / 1024)}KB`, nav.responseEnd);
+  markBoot("DOMの組み立て", Math.max(0, nav.domContentLoadedEventEnd - nav.responseEnd), "", nav.domContentLoadedEventEnd);
+  return nav;
 }

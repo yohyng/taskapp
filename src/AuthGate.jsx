@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
+import { markBoot, timeBoot } from "./lib/boot-timing";
 
 export default function AuthGate({ children }) {
   const [session, setSession] = useState(undefined); // undefined = loading
@@ -13,11 +14,19 @@ export default function AuthGate({ children }) {
       setSession(null); // Supabase未設定 → 認証スキップ
       return;
     }
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-    });
+    // 立ち上がりの待ち時間は、ここで止まっていることがある。
+    // 「確かめるのに時間がかかった」のか「人がログインしていた」のかは、
+    // 分けて見ないと直しようがない。
+    timeBoot("ログインの確認", () => supabase.auth.getSession(), ({ data }) => (data.session ? "ログイン済み" : "ログインが要る"))
+      .then(({ data }) => {
+        if (!data.session) markBoot("ログイン画面を出した", 0);
+        setSession(data.session);
+      });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, s) => {
-      setSession(s);
+      setSession((cur) => {
+        if (s && !cur) markBoot("ログインできた", 0);
+        return s;
+      });
     });
     return () => subscription.unsubscribe();
   }, []);

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { markBoot, timeBoot, bootMarks, resetBootMarks, formatBootMarks } from "./boot-timing.js";
+import { markBoot, timeBoot, bootMarks, resetBootMarks, formatBootMarks, markNavigation } from "./boot-timing.js";
 
 describe("起動の計測", () => {
   beforeEach(() => resetBootMarks());
@@ -36,5 +36,24 @@ describe("起動の計測", () => {
     for (let i = 0; i < 60; i += 1) markBoot(`x${i}`, 1);
     expect(bootMarks().length).toBe(40);
     expect(bootMarks()[0].label).toBe("x20");
+  });
+
+  it("終わった時刻を渡せる", () => {
+    markBoot("あと置き", 1000, "", 5000);
+    const [mark] = bootMarks();
+    expect(mark.at).toBe(5000);
+    expect(formatBootMarks()).toMatch(/^\+4\.0s あと置き 1\.0s$/);
+  });
+
+  it("ブラウザの記録からページの取得を拾う", () => {
+    const perf = { getEntriesByType: () => [{ startTime: 0, responseEnd: 2000, domContentLoadedEventEnd: 2500, transferSize: 512 * 1024 }] };
+    markNavigation(perf);
+    expect(formatBootMarks()).toContain("ページの取得 2.0s (512KB)");
+    expect(formatBootMarks()).toContain("DOMの組み立て 0.5s");
+  });
+
+  it("記録が無い機械では、何も足さない", () => {
+    expect(markNavigation({ getEntriesByType: () => [] })).toBe(null);
+    expect(bootMarks()).toEqual([]);
   });
 });
