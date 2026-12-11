@@ -3391,6 +3391,9 @@ function App() {
     return true;
   }
 
+  // Today だけを大きく出す画面。開けているあいだは画面を消させない。
+  const [todayFocus, setTodayFocus] = useState(false);
+
   // 画面を保つ設定。パネルを閉じても効いたままにしたいので、ここで持つ。
   const keepScreen = useKeepScreen(
     todayTasks.filter((t) => t.status !== "完了").length,
@@ -4161,6 +4164,19 @@ function App() {
               <NotebookPen className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">note</span>
             </button>
+            <button
+              type="button"
+              data-today-focus
+              aria-label="today"
+              title="today：今日のぶんだけ大きく出す（画面は消えません）"
+              onClick={() => setTodayFocus(true)}
+              className="relative flex min-h-9 min-w-9 items-center justify-center rounded-md border border-accent-400/40 bg-accent-500/15 px-2.5 text-accent-300 transition hover:bg-accent-500/25"
+            >
+              <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
+              {todayTasks.some((t) => t.status !== "完了") && (
+                <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent-400" />
+              )}
+            </button>
             <button type="button" data-header-sketch aria-label="sketch" title="sketch：手書きのページを開く" onClick={() => { location.href = "/sketch.html"; }}
               className="relative flex min-h-9 min-w-9 items-center justify-center rounded-md border border-accent-400/40 bg-accent-500/15 px-2.5 text-accent-300 transition hover:bg-accent-500/25">
               <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
@@ -4914,6 +4930,14 @@ function App() {
         />
       </div>
     </div>
+    {todayFocus && (
+      <TodayFocus
+        tasks={todayTasks}
+        onClose={() => setTodayFocus(false)}
+        toggleDone={toggleDone}
+        addTask={addTask}
+      />
+    )}
     <DragOverlay dropAnimation={null}>
       <span data-drag-ghost />
       {activeDrag?.type === "task" && (
@@ -4937,6 +4961,175 @@ function App() {
     </SlashContext.Provider>
     </SelectionContext.Provider>
     </BlockTypesContext.Provider>
+  );
+}
+
+// Today だけを大きく出す画面。今日ぶんを順に片づけるためのもので、
+// 開いているあいだは画面を消させない（手が離れても暗くならない）。
+// 設定の「画面を消さない」とは別に、この画面のあいだだけ取り直す。
+// 設定を切っている人でも、ここを開いているあいだは消えてほしくない。
+function TodayFocus({ tasks, onClose, toggleDone, addTask }) {
+  const [draft, setDraft] = useState("");
+  const [awake, setAwake] = useState(hasWakeLock ? "waiting" : "unavailable");
+  const lockRef = useRef(null);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (!hasWakeLock) return undefined;
+    let alive = true;
+    async function acquire() {
+      if (!alive || document.visibilityState !== "visible" || lockRef.current) return;
+      try {
+        const lock = await navigator.wakeLock.request("screen");
+        // 待っているあいだに閉じられていたら、取ったそばから返す
+        if (!alive) { lock.release?.().catch(() => {}); return; }
+        lockRef.current = lock;
+        lock.addEventListener?.("release", () => { lockRef.current = null; });
+        setAwake("on");
+      } catch {
+        // 黙って失敗すると、消えないつもりで消える。画面で知らせる。
+        setAwake("failed");
+      }
+    }
+    acquire();
+    // 裏に回ると外れるので、戻ってきたら取り直す。
+    // 「触ってからでないと渡さない」機械もあるので、最初の操作でも取りにいく。
+    document.addEventListener("visibilitychange", acquire);
+    document.addEventListener("pointerdown", acquire);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", acquire);
+      document.removeEventListener("pointerdown", acquire);
+      lockRef.current?.release?.().catch(() => {});
+      lockRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key !== "Escape") return;
+      // 書いている途中の Esc は、まず入力から抜ける
+      if (document.activeElement === inputRef.current) { inputRef.current.blur(); return; }
+      e.stopPropagation();
+      onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const left = tasks.filter((t) => t.status !== "完了");
+  const done = tasks.filter((t) => t.status === "完了");
+  const now = new Date();
+  const dateLabel = `${now.getMonth() + 1}月${now.getDate()}日（${"日月火水木金土"[now.getDay()]}）`;
+
+  function submitDraft() {
+    const title = draft.trim();
+    if (!title) return;
+    addTask({ title, category: "", project: "", today: true, plain: true, select: false });
+    setDraft("");
+  }
+
+  const row = (task, isDone) => (
+    <button
+      key={task.id}
+      type="button"
+      data-today-row={task.id}
+      onClick={() => toggleDone(task)}
+      className={classNames(
+        "flex w-full items-start gap-3 rounded-xl border px-4 py-3 text-left transition",
+        isDone
+          ? "border-white/5 bg-white/[0.02] text-neutral-500"
+          : "border-white/10 bg-white/[0.04] ts-text hover:bg-white/[0.08]",
+      )}
+    >
+      {isDone
+        ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-accent-400" />
+        : <Circle className="mt-0.5 h-6 w-6 shrink-0 text-neutral-500" />}
+      <span className="min-w-0 flex-1">
+        <span className={classNames("block break-words text-[19px] leading-snug", isDone && "line-through")}>{task.title}</span>
+        {task.project && <span className="mt-1 block text-[12px] text-neutral-500">{task.project}</span>}
+      </span>
+    </button>
+  );
+
+  return (
+    <div
+      data-today-focus-screen
+      role="dialog"
+      aria-modal="true"
+      aria-label="today"
+      className="fixed inset-0 z-[150] flex flex-col ts-bg ts-text"
+    >
+      <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3">
+        <CalendarDays className="h-5 w-5 shrink-0 text-accent-300" />
+        <div className="min-w-0">
+          <div className="text-[15px] font-semibold">{dateLabel}</div>
+          <div data-today-left className="text-[12px] text-neutral-500">
+            {left.length > 0 ? `のこり ${left.length}件` : "今日はおしまい"}
+          </div>
+        </div>
+        <span
+          data-today-awake={awake}
+          className={classNames(
+            "ml-auto rounded-full border px-2.5 py-1 text-[11px]",
+            awake === "on" ? "border-accent-400/40 bg-accent-500/10 text-accent-200" : "border-white/10 text-neutral-500",
+          )}
+        >
+          {awake === "on" ? "画面を消さない"
+            : awake === "waiting" ? "画面を消さない（準備中）"
+            : awake === "failed" ? "画面を保てませんでした"
+            : "この機械では画面を保てません"}
+        </span>
+        <button
+          type="button"
+          data-today-close
+          onClick={onClose}
+          title="閉じる（Esc）"
+          aria-label="閉じる"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 text-neutral-400 transition hover:bg-white/10 hover:text-neutral-100"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
+          {left.map((task) => row(task, false))}
+          {left.length === 0 && (
+            <div className="rounded-xl border border-dashed border-white/15 p-8 text-center text-sm text-neutral-500">
+              今日のぶんは片づきました。
+            </div>
+          )}
+          {done.length > 0 && (
+            <>
+              <div className="mt-4 text-[12px] text-neutral-500">おわったもの（{done.length}）</div>
+              {done.map((task) => row(task, true))}
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="border-t border-white/10 px-4 py-3">
+        <div className="mx-auto flex w-full max-w-2xl gap-2">
+          <input
+            ref={inputRef}
+            data-today-add
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") submitDraft(); }}
+            placeholder="今日やることを足す"
+            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3 py-2.5 text-[15px] outline-none placeholder:text-neutral-600"
+          />
+          <button
+            type="button"
+            onClick={submitDraft}
+            className="rounded-lg border border-accent-400/40 bg-accent-500/15 px-4 text-sm text-accent-300 transition hover:bg-accent-500/25"
+          >
+            足す
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
