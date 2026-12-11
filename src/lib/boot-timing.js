@@ -90,3 +90,28 @@ export function longTaskSummary() {
 export function resetLongTasks() {
   longTasks = { count: 0, longest: 0 };
 }
+
+// 一定の間隔で脈を打ち、いちばん大きく空いたところを覚えておく。
+// 主スレッドが詰まっていれば脈が飛ぶ。脈は打っているのに時間だけ
+// 経っているなら、詰まりではなく「何かを待っている」。
+let beat = { ticks: 0, maxGap: 0 };
+
+export function watchHeartbeat(every = 250, scope = globalThis) {
+  if (!scope?.setInterval) return null;
+  let last = now();
+  const id = scope.setInterval(() => {
+    const at = now();
+    beat.ticks += 1;
+    beat.maxGap = Math.max(beat.maxGap, at - last);
+    last = at;
+  }, every);
+  return () => scope.clearInterval(id);
+}
+
+export function heartbeatSummary() {
+  return { ...beat };
+}
+
+export function resetHeartbeat() {
+  beat = { ticks: 0, maxGap: 0 };
+}

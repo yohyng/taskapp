@@ -77,7 +77,14 @@ async function readIds(key) {
 
 
 export function OutlineProvider({ children }) {
-  const [initial] = useState(readLocalOutline);
+  // ここが「アウトラインの用意に入った」時点。App の描画より前に通る。
+  useState(() => markBoot("アウトラインの用意に入った", 0));
+  const [initial] = useState(() => {
+    const started = bootNow();
+    const got = readLocalOutline();
+    markBoot("手元の写しを読む", bootNow() - started);
+    return got;
+  });
   const [owner, setOwner] = useState("waiting");
   // 起き抜けは、鍵を取るまでの一瞬だけ "waiting" になる。
   // そこで札を出すと、手書きのページから戻るたびに黄色い帯が点滅する。
@@ -90,7 +97,12 @@ export function OutlineProvider({ children }) {
   }, [owner]);
   const ownerRef = useRef(false);
   const workRef = useRef(new Set());
-  const [nodes, setNodes] = useState(() => load(initial));
+  const [nodes, setNodes] = useState(() => {
+    const started = bootNow();
+    const got = load(initial);
+    markBoot("木を組み立てる", bootNow() - started, `${got.length}件`);
+    return got;
+  });
   // いまの木を、更新の外からも読めるようにしておく（履歴を積むため）
   const nodesRef = useRef(nodes);
   // 履歴そのものは ref に持ち、画面には「戻せるか」だけを伝える。

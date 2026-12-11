@@ -24,7 +24,7 @@ const STALL_PROBE = import.meta.env.MODE === "ink-diag"
   && typeof location !== "undefined" && new URLSearchParams(location.search).has("probe");
 import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
-import { bootMarks, formatBootMarks, markBoot, longTaskSummary } from "./lib/boot-timing";
+import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary } from "./lib/boot-timing";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -1713,6 +1713,8 @@ function App() {
     markBoot("最初の描画", 0);
     const busy = longTaskSummary();
     markBoot("主スレッドの詰まり", busy.longest, `${busy.count}回・${document.visibilityState === "visible" ? "見えていた" : "裏にいた"}`);
+    const pulse = heartbeatSummary();
+    markBoot("脈の最大の空き", pulse.maxGap, `${pulse.ticks}回`);
   }, []);
 
   // On mount: load from Supabase and override local state

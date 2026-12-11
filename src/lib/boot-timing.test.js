@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { markBoot, timeBoot, bootMarks, resetBootMarks, formatBootMarks, markNavigation, watchLongTasks, longTaskSummary, resetLongTasks } from "./boot-timing.js";
+import { markBoot, timeBoot, bootMarks, resetBootMarks, formatBootMarks, markNavigation, watchLongTasks, longTaskSummary, resetLongTasks, watchHeartbeat, heartbeatSummary, resetHeartbeat } from "./boot-timing.js";
 
 describe("起動の計測", () => {
   beforeEach(() => resetBootMarks());
@@ -71,5 +71,21 @@ describe("起動の計測", () => {
 
   it("対応していない機械では黙って諦める", () => {
     expect(watchLongTasks(null)).toBe(null);
+  });
+
+  it("脈を打って、いちばん大きな空きを覚える", () => {
+    resetHeartbeat();
+    let tick;
+    const scope = { setInterval: (fn) => { tick = fn; return 7; }, clearInterval: (id) => { scope.cleared = id; } };
+    const stop = watchHeartbeat(250, scope);
+    tick(); tick();
+    expect(heartbeatSummary().ticks).toBe(2);
+    expect(heartbeatSummary().maxGap).toBeGreaterThanOrEqual(0);
+    stop();
+    expect(scope.cleared).toBe(7);
+  });
+
+  it("時計の無いところでは黙って諦める", () => {
+    expect(watchHeartbeat(250, {})).toBe(null);
   });
 });
