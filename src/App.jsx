@@ -9046,7 +9046,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   };
 
   return (
-    <div style={depth > 0 ? { marginLeft: depth * (big ? 28 : 12) } : undefined}>
+    <div style={depth > 0 ? { marginLeft: depth * (big ? 14 : 12) } : undefined}>
       <TaskBlock
         task={task}
         listNumber={listNumber}
