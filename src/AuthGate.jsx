@@ -2,6 +2,15 @@ import { useEffect, useState } from "react";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { markBoot, timeBoot } from "./lib/boot-timing";
 
+// アプリを出しにいった時点。ここから最初の描画までが開いていれば、
+// 待っているのは通信ではなく、組み立てか詰まりのほう。
+let handedOff = false;
+function markAppHandoff() {
+  if (handedOff) return;
+  handedOff = true;
+  markBoot("アプリを出しにいく", 0);
+}
+
 export default function AuthGate({ children }) {
   const [session, setSession] = useState(undefined); // undefined = loading
   const [email, setEmail] = useState("");
@@ -41,6 +50,7 @@ export default function AuthGate({ children }) {
 
   // Supabase未設定、またはログイン済みならそのままアプリを表示
   if (!isSupabaseEnabled || session) {
+    markAppHandoff();
     return children;
   }
 

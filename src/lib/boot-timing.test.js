@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { markBoot, timeBoot, bootMarks, resetBootMarks, formatBootMarks, markNavigation } from "./boot-timing.js";
+import { markBoot, timeBoot, bootMarks, resetBootMarks, formatBootMarks, markNavigation, watchLongTasks, longTaskSummary, resetLongTasks } from "./boot-timing.js";
 
 describe("起動の計測", () => {
   beforeEach(() => resetBootMarks());
@@ -55,5 +55,21 @@ describe("起動の計測", () => {
   it("記録が無い機械では、何も足さない", () => {
     expect(markNavigation({ getEntriesByType: () => [] })).toBe(null);
     expect(bootMarks()).toEqual([]);
+  });
+
+  it("長いしごとを数える", () => {
+    resetLongTasks();
+    let sink;
+    class FakeObserver {
+      constructor(fn) { sink = fn; }
+      observe() { this.on = true; }
+    }
+    expect(watchLongTasks(FakeObserver)).toBeTruthy();
+    sink({ getEntries: () => [{ duration: 120 }, { duration: 340 }] });
+    expect(longTaskSummary()).toEqual({ count: 2, longest: 340 });
+  });
+
+  it("対応していない機械では黙って諦める", () => {
+    expect(watchLongTasks(null)).toBe(null);
   });
 });

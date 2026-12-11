@@ -24,7 +24,7 @@ const STALL_PROBE = import.meta.env.MODE === "ink-diag"
   && typeof location !== "undefined" && new URLSearchParams(location.search).has("probe");
 import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
-import { bootMarks, formatBootMarks, markBoot } from "./lib/boot-timing";
+import { bootMarks, formatBootMarks, markBoot, longTaskSummary } from "./lib/boot-timing";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -1704,8 +1704,16 @@ function App() {
     }
   }, [tasks, categories, projectRules, projectOrder, inboxItems]);
 
+  // 描画に入った時刻（この useState の初期化は最初の描画の最中に動く）。
+  // 「出しにいく」からここまでが開いていれば、組み立てより手前で待っている。
+  useState(() => markBoot("Appの描画に入った", 0));
+
   // 画面が出た時刻。ここより前は読み込みと組み立て、あとは待ち時間。
-  useEffect(() => { markBoot("最初の描画", 0); }, []);
+  useEffect(() => {
+    markBoot("最初の描画", 0);
+    const busy = longTaskSummary();
+    markBoot("主スレッドの詰まり", busy.longest, `${busy.count}回・${document.visibilityState === "visible" ? "見えていた" : "裏にいた"}`);
+  }, []);
 
   // On mount: load from Supabase and override local state
   useEffect(() => {

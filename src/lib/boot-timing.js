@@ -61,3 +61,32 @@ export function markNavigation(perf = (typeof performance !== "undefined" ? perf
   markBoot("DOMの組み立て", Math.max(0, nav.domContentLoadedEventEnd - nav.responseEnd), "", nav.domContentLoadedEventEnd);
   return nav;
 }
+
+// 主スレッドが詰まっていたのか、ただ待っていただけなのかを分ける。
+// 「長いしごと」が無いのに時間だけ経っていれば、CPU ではなく待ち時間。
+let longTasks = { count: 0, longest: 0 };
+
+export function watchLongTasks(Observer = (typeof PerformanceObserver !== "undefined" ? PerformanceObserver : null)) {
+  if (!Observer) return null;
+  try {
+    const obs = new Observer((list) => {
+      for (const entry of list.getEntries()) {
+        longTasks.count += 1;
+        longTasks.longest = Math.max(longTasks.longest, entry.duration);
+      }
+    });
+    obs.observe({ type: "longtask", buffered: true });
+    return obs;
+  } catch {
+    // 対応していない機械でも、ほかの計測は続ける
+    return null;
+  }
+}
+
+export function longTaskSummary() {
+  return { ...longTasks };
+}
+
+export function resetLongTasks() {
+  longTasks = { count: 0, longest: 0 };
+}
