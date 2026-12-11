@@ -43,7 +43,7 @@ test.describe("today の画面", () => {
     await expect(screen(page)).toContainText("きょうのやつ");
     await expect(screen(page)).not.toContainText("いつかのやつ");
     await expect(screen(page)).not.toContainText("終日の帯");
-    await expect(screen(page).locator("[data-today-left]")).toContainText("のこり 1件");
+    await expect(screen(page).locator("[data-today-left]")).toContainText("1 left");
   });
 
   test("親子はそのまま、色とプロジェクトも残る", async ({ page, seed }) => {
@@ -76,7 +76,7 @@ test.describe("today の画面", () => {
     });
     await open(page);
     // 画面に出ている丸は おや と こ1 の2つ
-    await expect(screen(page).locator("[data-today-left]")).toContainText("のこり 2件");
+    await expect(screen(page).locator("[data-today-left]")).toContainText("2 left");
   });
 
   test("同じ行が上と下に二度出ない", async ({ page, seed }) => {
@@ -98,7 +98,7 @@ test.describe("today の画面", () => {
     await check(page, "a").click();
 
     await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a").status).toBe("完了");
-    await expect(screen(page).locator("[data-today-left]")).toContainText("今日はおしまい");
+    await expect(screen(page).locator("[data-today-left]")).toContainText("all done");
     // 終わっても、その場に残る（親子の形が崩れないように）
     await expect(row(page, "a")).toBeVisible();
   });
@@ -158,6 +158,20 @@ test.describe("today の画面", () => {
     await page.keyboard.press("Enter");
 
     await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a").blockType).toBe("toggle");
+  });
+
+  test("ヘッダーに今の時刻が出る（分まで）", async ({ page, seed }) => {
+    await seed({ tasks: [] });
+    await open(page);
+    const clock = screen(page).locator("[data-today-clock]");
+    await expect(clock).toHaveText(/^\d{2}:\d{2}$/);
+    // 端末の時計と同じ分であること
+    const shown = await clock.textContent();
+    const here = await page.evaluate(() => {
+      const d = new Date();
+      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    });
+    expect(shown).toBe(here);
   });
 
   test("Esc と × で閉じる", async ({ page, seed }) => {

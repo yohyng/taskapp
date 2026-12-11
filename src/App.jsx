@@ -5001,6 +5001,9 @@ function App() {
   );
 }
 
+const TODAY_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const TODAY_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 // Today だけを大きく出す画面。今日ぶんを順に片づけるためのもので、
 // 開いているあいだは画面を消させない（手が離れても暗くならない）。
 // 設定の「画面を消さない」とは別に、この画面のあいだだけ取り直す。
@@ -5072,8 +5075,14 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
     }
   })(roots);
   const left = shown.filter((t) => t.status !== "完了");
-  const now = new Date();
-  const dateLabel = `${now.getMonth() + 1}月${now.getDate()}日（${"日月火水木金土"[now.getDay()]}）`;
+  // 時計は分まで。止まった時刻が出ていると、見るたびに信用できない。
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 10000);
+    return () => clearInterval(id);
+  }, []);
+  const dateLabel = `${TODAY_WEEKDAYS[now.getDay()]}, ${TODAY_MONTHS[now.getMonth()]} ${now.getDate()}`;
+  const clock = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 
   function submitDraft() {
     const title = draft.trim();
@@ -5116,9 +5125,10 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
         <div className="min-w-0">
           <div className="text-[18px] font-semibold">{dateLabel}</div>
           <div data-today-left className="text-[13px] text-neutral-500">
-            {left.length > 0 ? `のこり ${left.length}件` : "今日はおしまい"}
+            {left.length > 0 ? `${left.length} left` : "all done"}
           </div>
         </div>
+        <div data-today-clock className="ml-auto shrink-0 text-[26px] font-semibold leading-none tabular-nums">{clock}</div>
         <span
           data-today-awake={awake}
           title={awake === "on" ? "開いているあいだ、画面を消しません"
@@ -5126,7 +5136,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
             : awake === "failed" ? "画面を保てませんでした"
             : "この機械では画面を保てません"}
           className={classNames(
-            "ml-auto rounded-full border px-2.5 py-1 text-[11px] tracking-wide",
+            "shrink-0 rounded-full border px-2.5 py-1 text-[11px] tracking-wide",
             awake === "on" ? "border-accent-400/40 bg-accent-500/10 text-accent-200" : "border-white/10 text-neutral-500",
           )}
         >
@@ -5136,8 +5146,8 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
           type="button"
           data-today-close
           onClick={onClose}
-          title="閉じる（Esc）"
-          aria-label="閉じる"
+          title="Close (Esc)"
+          aria-label="Close"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 text-neutral-400 transition hover:bg-white/10 hover:text-neutral-100"
         >
           <X className="h-4 w-4" />
