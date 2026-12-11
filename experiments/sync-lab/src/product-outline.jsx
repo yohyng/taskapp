@@ -8,6 +8,9 @@ import { exclusiveDocument } from './exclusive-document.js';
 import { prepareCutover, fetchCutoverRoute, retryCutover } from './cutover-startup.js';
 import { outlineBackup } from './outline-backup.js';
 import { restoreOutlineBackup } from './restore-outline-backup.js';
+import { markBoot } from '../../../src/lib/boot-timing.js';
+
+const notReady = async () => ({ ok: false, why: 'この検証画面では旧同期の置換操作は使いません' });
 
 // 製品の編集画面は再利用し、旧同期Providerを同時に起動しない。旧ローカル保存名にも書かない。
 export function ProductOutline({ children, tools = true }) {
@@ -33,6 +36,8 @@ export function ProductOutline({ children, tools = true }) {
   } }), [ownerId]);
   useEffect(() => {
     if (!ownerId) return;
+    const opening = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    markBoot('文書を開き始めた', 0);
     let live = true, engine, backup, recovered;
     const publish = () => { if (live && engine) setCurrent({ ownerId, generation, engine, backup, nodes: engine.outline(), queued: engine.queued(), ...engine.connectionState() }); };
     const refreshSession = () => sessions.token(ownerId, { refresh: true });
@@ -54,6 +59,7 @@ export function ProductOutline({ children, tools = true }) {
       onChange: publish, onError: (value) => { if (live) setError(value.message); },
     });
     record.ready.then((value) => {
+      markBoot('文書が開いた', (typeof performance !== 'undefined' ? performance.now() : Date.now()) - opening);
       engine = value;
       if (live) {
         backup = outlineBackup({ engine, ownerId, docId: connection.docId, activeOwner: () => live ? sessions.snapshot()?.user?.id : null,
@@ -67,7 +73,24 @@ export function ProductOutline({ children, tools = true }) {
     return () => { live = false; if (engineRef.current === engine) engineRef.current = null; backup?.dispose(); delete window.lab; record.dispose().catch(() => {}); };
   }, [ownerId, recovery, generation]);
   const active = ownerId && current?.ownerId === ownerId && current.generation === generation ? current : null;
-  if (!active) return <p data-outline-connecting>保存済みのアウトラインを開いています…<span data-error>{error}</span></p>;
+  // 文書が開くまで待つのは、アウトラインの枠だけでよい。
+  // ここで children ごと止めると、タスク側まで開くまで出てこない
+  // （実機で、ログインから最初の描画まで83秒空いていた）。
+  if (!active) {
+    const notice = <p data-outline-connecting style={tools ? undefined : { display: 'none' }}>保存済みのアウトラインを開いています…<span data-error>{error}</span></p>;
+    if (tools) return notice;
+    const waiting = {
+      nodes: [], patchNode: () => {}, setNodes: () => {}, view, setView: (patch) => setView((before) => ({ ...before, ...patch })),
+      owner: 'active', link: 'waking', contentReady: false, syncStatus: 'checking', syncedAt: null,
+      localSave: { status: error ? 'error' : 'saved', busy: false, large: false, hidden: true },
+      syncNote: '', historyNote: '', dismissHistoryNote() {}, dismissSync() {}, dismissLocalInfo() {},
+      undo: () => {}, redo: () => {}, canUndo: false, canRedo: false,
+      retryLocalSave: () => {}, refresh: () => {},
+      resetSync: notReady, pullRemote: notReady, clearRemote: notReady, legacySyncControls: false,
+      backupState: { status: 'idle' }, createBackup: () => {}, getLocalCheckpoint: () => null,
+    };
+    return <OutlineDataProvider value={waiting} api={api}>{notice}{children}</OutlineDataProvider>;
+  }
   const engine = active.engine;
   async function recover(file) {
     if (!file) return;
@@ -80,7 +103,7 @@ export function ProductOutline({ children, tools = true }) {
       setRecoveryNote({ ownerId, text: '控えを確認しています…' }); setRecovery({ ownerId, source, id: crypto.randomUUID() });
     } catch (value) { if (sessions.snapshot()?.user?.id === ownerId) setRecoveryNote({ ownerId, text: `復元を始められませんでした：${value.message}` }); }
   }
-  const unsupported = async () => ({ ok: false, why: 'この検証画面では旧同期の置換操作は使いません' });
+  const unsupported = notReady;
   // 既存の接続ランプが認識する値へ渡す。未知の値は正常時でも警告の三角になってしまう。
   const value = { nodes: active.nodes, patchNode: (id, patch) => engine.patchOutline(id, patch), setNodes: (makeNext) => engine.changeOutline(makeNext), view, setView: (patch) => setView((before) => ({ ...before, ...patch })),
     owner: 'active', link: active.connected ? 'live' : 'waking', contentReady: active.ready, syncStatus: active.queued ? 'waiting' : active.connected ? 'synced' : 'checking', syncedAt: null,
