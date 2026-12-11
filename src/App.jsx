@@ -5114,8 +5114,8 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
       <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3">
         <CalendarDays className="h-5 w-5 shrink-0 text-accent-300" />
         <div className="min-w-0">
-          <div className="text-[15px] font-semibold">{dateLabel}</div>
-          <div data-today-left className="text-[12px] text-neutral-500">
+          <div className="text-[18px] font-semibold">{dateLabel}</div>
+          <div data-today-left className="text-[13px] text-neutral-500">
             {left.length > 0 ? `のこり ${left.length}件` : "今日はおしまい"}
           </div>
         </div>
@@ -5145,7 +5145,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
       </div>
 
       <div data-block-area className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        <div className="mx-auto flex w-full max-w-2xl flex-col gap-0.5">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-1">
           {roots.map((task, i) => (
             <DayTask
               key={task.id}
@@ -5182,7 +5182,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
       </div>
 
       <div className="border-t border-white/10 px-4 py-3">
-        <div className="mx-auto flex w-full max-w-2xl gap-2">
+        <div className="mx-auto flex w-full max-w-3xl gap-2">
           <input
             ref={inputRef}
             data-today-add
@@ -5190,12 +5190,12 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") submitDraft(); }}
             placeholder="今日やることを足す"
-            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3 py-2.5 text-[15px] outline-none placeholder:text-neutral-600"
+            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-3.5 py-3 text-[17px] outline-none placeholder:text-neutral-600"
           />
           <button
             type="button"
             onClick={submitDraft}
-            className="rounded-lg border border-accent-400/40 bg-accent-500/15 px-4 text-sm text-accent-300 transition hover:bg-accent-500/25"
+            className="rounded-lg border border-accent-400/40 bg-accent-500/15 px-5 text-[15px] text-accent-300 transition hover:bg-accent-500/25"
           >
             足す
           </button>
@@ -8991,7 +8991,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   };
 
   return (
-    <div style={depth > 0 ? { marginLeft: depth * (big ? 20 : 12) } : undefined}>
+    <div style={depth > 0 ? { marginLeft: depth * (big ? 28 : 12) } : undefined}>
       <TaskBlock
         task={task}
         listNumber={listNumber}
@@ -9025,7 +9025,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         compactGutter
         rowClassName={(b) => classNames(
           big
-            ? "flex items-start gap-2 rounded-lg px-2.5 py-2 text-[13px] transition hover:bg-white/[0.07] outline-none"
+            ? "flex items-start gap-3 rounded-lg px-3 py-2.5 text-[15px] transition hover:bg-white/[0.07] outline-none"
             : "flex items-start gap-1 rounded px-1.5 py-1 text-[11px] transition hover:bg-white/[0.07] outline-none",
           b.focusRingClass,
           b.editing ? "cursor-text" : "cursor-grab",
@@ -9039,11 +9039,11 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         )}
         textareaClassName={() => classNames(
           "ts-row-text w-full resize-none overflow-hidden rounded border-b border-white/25 bg-transparent font-medium ts-text outline-none",
-          big ? "text-[17px] leading-snug" : "text-[12.5px] leading-[1.35]",
+          big ? "text-[22px] leading-snug" : "text-[12.5px] leading-[1.35]",
         )}
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
-          big ? "text-[17px] leading-snug" : "text-[12.5px] leading-[1.35]",
+          big ? "text-[22px] leading-snug" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
         )}
@@ -9055,17 +9055,17 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
             className={classNames("mt-0.5 shrink-0 transition", isDone ? "text-accent-400" : "text-neutral-600 hover:text-neutral-300")}
           >
             {isDone
-              ? <CheckCircle2 className={big ? "h-5 w-5" : "h-3 w-3"} />
-              : <Circle className={big ? "h-5 w-5" : "h-3 w-3"} />}
+              ? <CheckCircle2 className={big ? "h-6 w-6" : "h-3 w-3"} />
+              : <Circle className={big ? "h-6 w-6" : "h-3 w-3"} />}
           </button>
         )}
         titleExtra={() => showProjectChip && task.project && (
-          <span className={classNames("mt-0.5 inline-block rounded border px-1 py-px leading-none", big ? "text-[11px]" : "text-[9px]", tone.panel, tone.accent)}>
+          <span className={classNames("mt-1 inline-block rounded border px-1.5 py-0.5 leading-none", big ? "text-[12px]" : "text-[9px]", tone.panel, tone.accent)}>
             {task.project}
           </span>
         )}
         meta={() => !showProjectChip && task.project && depth === 0 && !hideProject && (
-          <div className={classNames("mt-0.5 truncate", big ? "text-[11px]" : "text-[9px]", task.category ? tone.accent : "text-neutral-500")}>{task.project}</div>
+          <div className={classNames("mt-0.5 truncate", big ? "text-[12px]" : "text-[9px]", task.category ? tone.accent : "text-neutral-500")}>{task.project}</div>
         )}
       />
       {!folded && children.map((child, i) => (
