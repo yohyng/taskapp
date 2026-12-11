@@ -1,4 +1,7 @@
 import { supabase, isSupabaseEnabled } from './supabase'
+import { markBoot } from './boot-timing'
+
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now())
 
 const STORAGE_KEY = 'notion-like-taskdb-prototype-v4'
 
@@ -256,6 +259,7 @@ export function fieldsForColumns(cols) {
 
 export async function loadFromSupabase() {
   if (!isSupabaseEnabled) return null
+  const started = nowMs()
   try {
     const [
       { data: taskRows, error: e1 },
@@ -289,6 +293,7 @@ export async function loadFromSupabase() {
     const absentColumns = absentTaskColumns(taskRows)
     absentColumns.forEach(disableOptionalColumn)
 
+    markBoot('タスク読込', nowMs() - started, `${taskRows.length}行`)
     return {
       absentColumns,
       tasks: taskRows.map(rowToTask),
@@ -598,7 +603,10 @@ export async function loadOutlineRows() {
   // 消しても消えない・読み直すたびに別のぶんが戻る、という形で表に出る。
   const PAGE = 1000
   const out = []
+  const started = nowMs()
+  let pages = 0
   for (let from = 0; ; from += PAGE) {
+    pages += 1
     const { data, error } = await supabase
       .from(OUTLINE_TABLE).select('*').order('id').range(from, from + PAGE - 1)
     if (error) {
@@ -611,6 +619,7 @@ export async function loadOutlineRows() {
     if (from > 500000) break   // 念のための止め
   }
   outlineTableMissing = false
+  markBoot('アウトライン本文', nowMs() - started, `${pages}ページ/${out.length}行`)
   noteAbsentOutlineColumns(out)
   return out.map(outlineRowToNode)
 }
@@ -629,16 +638,26 @@ export async function loadOutlineRevisions() {
   // RPC側のnode_id順を明示し、削除済みの世代も含めて最後まで読む。
   const pageSize = 1000
   const revisions = new Map()
+  const started = nowMs()
+  let pages = 0
   for (let from = 0; ; from += pageSize) {
+    pages += 1
     const { data, error } = await supabase.rpc('taskspace_outline_heads')
       .order('node_id').range(from, from + pageSize - 1)
     if (error) {
-      if (looksLikeMissingOutlineRpc(error)) return undefined
+      if (looksLikeMissingOutlineRpc(error)) {
+        markBoot('アウトライン世代', nowMs() - started, '未対応')
+        return undefined
+      }
       console.error('[db] outline revision load error', error)
+      markBoot('アウトライン世代', nowMs() - started, '失敗')
       return null
     }
     for (const row of data || []) revisions.set(row.node_id, Number(row.revision))
-    if (!data || data.length < pageSize) return revisions
+    if (!data || data.length < pageSize) {
+      markBoot('アウトライン世代', nowMs() - started, `${pages}ページ/${revisions.size}行`)
+      return revisions
+    }
   }
 }
 

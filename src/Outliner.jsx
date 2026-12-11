@@ -14,6 +14,9 @@ import {
 } from "./lib/outline";
 import { loadOutlineRows, loadOutlineRevisions, saveOutlineRows, saveOutlineRowsCas, outlineCasChanges, recoverOutlineOperationResults, clearOutlineRows, isOutlineTableMissing, outlineTableSql, absentOutlineColumns, outlineColumnsSql, subscribeOutline, supabaseReady } from "./lib/db";
 import { readOutlineBaseline, recoverOutlineOperations } from "./lib/outline-recovery";
+import { markBoot } from "./lib/boot-timing";
+
+const bootNow = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
 import { collectTaskspaceBackup } from "./lib/backup";
 import { applyOutlineHistory } from "./lib/outline-history";
 import { parseByFormat, parseZip } from "./lib/import-formats";
@@ -370,6 +373,7 @@ export function OutlineProvider({ children }) {
         retryRead();
         return;
       }
+      if (!readyRef.current) markBoot("向こうのぶんを画面へ", 0, `${rows.length}行`);
       readyRef.current = true;
       setSyncNote((cur) => READ_SYNC_ERRORS.has(cur) ? "" : cur);
       setSyncStatus(sendingRef.current ? "sending" : "waiting");
@@ -487,8 +491,10 @@ export function OutlineProvider({ children }) {
       trackOutlineWork(workRef.current, (async () => {
         let got;
         let readFailed = false;
+        const localStarted = bootNow();
         try { got = await bigGet(OUTLINE_KEY, { throwOnError: true }); }
         catch { readFailed = true; }
+        markBoot("手元の控え", bootNow() - localStarted, readFailed ? "失敗" : `${got?.nodes?.length ?? 0}件`);
         if (!alive) return;
         if (readFailed) {
           // もう一方に新しい世代があるか確認できないので、古い写しで押しのけない。
@@ -548,6 +554,7 @@ export function OutlineProvider({ children }) {
         revisionRef.current = Math.max(chosen?.revision || 0, got?.revision || 0, initial?.revision || 0);
         rowSaveRef.current = chosen?.large === true;
         applyRaw(() => restored.map(ensureNode));
+        markBoot("手元のぶんを画面へ", 0, `${restored.length}件`);
         // 古い版が残したstartの空行だけでは、本文を読めた証拠にならない。
         contentReadyRef.current = !supabaseReady() || !!(chosen && (chosen.complete === true || (chosen.complete === undefined && (
           (base.length > 0 && !isOutlinePlaceholder(base))

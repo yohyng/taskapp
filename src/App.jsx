@@ -24,6 +24,7 @@ const STALL_PROBE = import.meta.env.MODE === "ink-diag"
   && typeof location !== "undefined" && new URLSearchParams(location.search).has("probe");
 import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
+import { bootMarks, formatBootMarks, markBoot } from "./lib/boot-timing";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -1662,6 +1663,11 @@ function App() {
   }
 
   const [syncLog, setSyncLog] = useState([]);
+  // ⚙ を開いたときに読み直す。起動の記録なので、そのつど取れば足りる。
+  const bootLines = useMemo(
+    () => (showSettingsPanel ? formatBootMarks(bootMarks()).split("\n").filter(Boolean) : []),
+    [showSettingsPanel],
+  );
   function addSyncLog(msg) {
     const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     setSyncLog((prev) => [`${time} ${msg}`, ...prev].slice(0, 20));
@@ -1697,6 +1703,9 @@ function App() {
       }, 1500);
     }
   }, [tasks, categories, projectRules, projectOrder, inboxItems]);
+
+  // 画面が出た時刻。ここより前は読み込みと組み立て、あとは待ち時間。
+  useEffect(() => { markBoot("最初の描画", 0); }, []);
 
   // On mount: load from Supabase and override local state
   useEffect(() => {
@@ -4495,6 +4504,29 @@ function App() {
                         {syncLog.length === 0
                           ? <div className="text-[10px] leading-5 text-neutral-700">（まだログなし）</div>
                           : syncLog.slice(0, 5).map((line, i) => (
+                            <div key={i} className="text-[10px] leading-5 text-neutral-500">{line}</div>
+                          ))
+                        }
+                      </div>
+                    </div>
+                    {/* 立ち上がりのどこで待っているか。推測で直すと、だいたい外す。 */}
+                    <div className="mt-2">
+                      <div className="mb-1 flex items-center justify-between">
+                        <span className="text-[10px] text-neutral-600">起動の内訳</span>
+                        {bootLines.length > 0 && (
+                          <button
+                            data-boot-copy
+                            onClick={() => { navigator.clipboard?.writeText(bootLines.join("\n")).then(() => setToast("起動の内訳をコピーしました"), () => setToast("コピーできませんでした")); }}
+                            className="text-[10px] text-neutral-600 hover:text-neutral-400"
+                          >
+                            コピー
+                          </button>
+                        )}
+                      </div>
+                      <div data-boot-marks className="rounded border border-white/[0.07] bg-black/30 p-1.5 font-mono">
+                        {bootLines.length === 0
+                          ? <div className="text-[10px] leading-5 text-neutral-700">（まだ計れていません）</div>
+                          : bootLines.map((line, i) => (
                             <div key={i} className="text-[10px] leading-5 text-neutral-500">{line}</div>
                           ))
                         }
