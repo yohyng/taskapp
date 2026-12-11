@@ -41,6 +41,49 @@ test.describe("today の画面", () => {
     await expect(screen(page).locator("[data-today-left]")).toContainText("のこり 1件");
   });
 
+  test("親子はそのまま、色とプロジェクトも残る", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({
+      tasks: [
+        t("a", "おや", { scheduledDate: d, category: "WORK", project: "ALPHA", style: { color: "#f87171" } }),
+        t("c", "こ", { parentId: "a" }),
+      ],
+      categories: [{ key: "WORK", label: "WORK", tone: "sky" }],
+    });
+    await open(page);
+    // 子は親の下にぶら下がる（平らに並べない）
+    await expect(screen(page).locator('[data-today-kids="a"] [data-today-row="c"]')).toBeVisible();
+    // 持ち主の色はそのまま
+    await expect(screen(page).locator('[data-today-row="a"] span[style*="color"]')).toHaveText("おや");
+    await expect(screen(page).locator('[data-today-row="a"] [data-today-project]')).toHaveText("ALPHA");
+  });
+
+  test("のこりは、ぶら下がっている子も数える", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({
+      tasks: [
+        t("a", "おや", { scheduledDate: d }),
+        t("c1", "こ1", { parentId: "a" }),
+        t("c2", "こ2", { parentId: "a", status: "完了" }),
+      ],
+    });
+    await open(page);
+    // 画面に出ている丸は おや と こ1 の2つ
+    await expect(screen(page).locator("[data-today-left]")).toContainText("のこり 2件");
+  });
+
+  test("同じ行が上と下に二度出ない", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({
+      tasks: [
+        t("a", "おや", { scheduledDate: d }),
+        t("c", "こ", { scheduledDate: d, parentId: "a" }),
+      ],
+    });
+    await open(page);
+    await expect(screen(page).locator('[data-today-row="c"]')).toHaveCount(1);
+  });
+
   test("押すと完了になり、のこりが減る", async ({ page, seed }) => {
     const d = todayKey();
     await seed({ tasks: [t("a", "やること", { scheduledDate: d })] });
@@ -49,6 +92,8 @@ test.describe("today の画面", () => {
 
     await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a").status).toBe("完了");
     await expect(screen(page).locator("[data-today-left]")).toContainText("今日はおしまい");
+    // 終わっても、その場に残る（親子の形が崩れないように）
+    await expect(screen(page).locator('[data-today-row="a"]')).toBeVisible();
   });
 
   test("足した行はそのまま今日に入る", async ({ page, seed }) => {

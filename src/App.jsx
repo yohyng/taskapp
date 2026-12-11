@@ -4933,6 +4933,8 @@ function App() {
     {todayFocus && (
       <TodayFocus
         tasks={todayTasks}
+        childrenOf={childrenOf}
+        categoryTone={categoryTone}
         onClose={() => setTodayFocus(false)}
         toggleDone={toggleDone}
         addTask={addTask}
@@ -4968,7 +4970,7 @@ function App() {
 // 開いているあいだは画面を消させない（手が離れても暗くならない）。
 // 設定の「画面を消さない」とは別に、この画面のあいだだけ取り直す。
 // 設定を切っている人でも、ここを開いているあいだは消えてほしくない。
-function TodayFocus({ tasks, onClose, toggleDone, addTask }) {
+function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addTask }) {
   const [draft, setDraft] = useState("");
   const [awake, setAwake] = useState(hasWakeLock ? "waiting" : "unavailable");
   const lockRef = useRef(null);
@@ -5017,8 +5019,23 @@ function TodayFocus({ tasks, onClose, toggleDone, addTask }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const left = tasks.filter((t) => t.status !== "完了");
-  const done = tasks.filter((t) => t.status === "完了");
+  // 親が今日のぶんに居る行は、その親の下で出すので頭からは外す。
+  // 外さないと、同じ行が上と下の二か所に出る。
+  const inToday = new Set(tasks.map((t) => t.id));
+  const roots = tasks.filter((t) => !t.parentId || !inToday.has(t.parentId));
+  // 「のこり」は画面に出ている行で数える。子は日付を持たないので、
+  // 今日のぶんの一覧だけで数えると、見えている丸と数が合わない。
+  const shown = [];
+  const seen = new Set();
+  (function walk(list) {
+    for (const task of list) {
+      if (seen.has(task.id)) continue;
+      seen.add(task.id);
+      shown.push(task);
+      walk(childrenOf?.(task.id) || []);
+    }
+  })(roots);
+  const left = shown.filter((t) => t.status !== "完了");
   const now = new Date();
   const dateLabel = `${now.getMonth() + 1}月${now.getDate()}日（${"日月火水木金土"[now.getDay()]}）`;
 
@@ -5029,28 +5046,67 @@ function TodayFocus({ tasks, onClose, toggleDone, addTask }) {
     setDraft("");
   }
 
-  const row = (task, isDone) => (
-    <button
-      key={task.id}
-      type="button"
-      data-today-row={task.id}
-      onClick={() => toggleDone(task)}
-      className={classNames(
-        "flex w-full items-start gap-3 rounded-xl border px-4 py-3 text-left transition",
-        isDone
-          ? "border-white/5 bg-white/[0.02] text-neutral-500"
-          : "border-white/10 bg-white/[0.04] ts-text hover:bg-white/[0.08]",
-      )}
-    >
-      {isDone
-        ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-accent-400" />
-        : <Circle className="mt-0.5 h-6 w-6 shrink-0 text-neutral-500" />}
-      <span className="min-w-0 flex-1">
-        <span className={classNames("block break-words text-[19px] leading-snug", isDone && "line-through")}>{task.title}</span>
-        {task.project && <span className="mt-1 block text-[12px] text-neutral-500">{task.project}</span>}
-      </span>
-    </button>
-  );
+  // 色は持ち主の設定をそのまま使う。ただし字の大きさだけは受け取らない。
+  // この画面は大きく出すためのものなので、11px の指定まで連れてくると読めない。
+  const tint = (task) => {
+    const st = taskTextStyle(task);
+    if (!st) return undefined;
+    const rest = { ...st };
+    delete rest.fontSize;
+    return Object.keys(rest).length ? rest : undefined;
+  };
+
+  // 親子はそのまま出す。子は親の下にぶら下げ、縦線で繋ぐ。
+  // 平らに並べると、どれがどれの中身か分からなくなる。
+  function Row({ task }) {
+    const isDone = task.status === "完了";
+    const tone = categoryTone?.(task.category);
+    const kids = childrenOf?.(task.id) || [];
+    return (
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          data-today-row={task.id}
+          onClick={() => toggleDone(task)}
+          className={classNames(
+            "flex w-full items-start gap-3 rounded-xl border px-4 py-3 text-left transition",
+            isDone
+              ? "border-white/5 bg-white/[0.02] text-neutral-500"
+              : "border-white/10 bg-white/[0.04] ts-text hover:bg-white/[0.08]",
+          )}
+        >
+          {isDone
+            ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-accent-400" />
+            : <Circle className="mt-0.5 h-6 w-6 shrink-0 text-neutral-500" />}
+          <span className="min-w-0 flex-1">
+            <span
+              style={isDone ? undefined : tint(task)}
+              className={classNames("block break-words text-[19px] leading-snug", isDone && "line-through")}
+            >
+              {task.title}
+            </span>
+            {task.project && (
+              <span
+                data-today-project
+                className={classNames(
+                  "mt-1.5 inline-block rounded border px-1.5 py-px text-[11px] leading-tight",
+                  tone?.panel,
+                  tone?.accent,
+                )}
+              >
+                {task.project}
+              </span>
+            )}
+          </span>
+        </button>
+        {kids.length > 0 && (
+          <div data-today-kids={task.id} className="ml-5 flex flex-col gap-2 border-l border-white/10 pl-3">
+            {kids.map((kid) => <Row key={kid.id} task={kid} />)}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -5094,17 +5150,11 @@ function TodayFocus({ tasks, onClose, toggleDone, addTask }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
-          {left.map((task) => row(task, false))}
-          {left.length === 0 && (
+          {roots.map((task) => <Row key={task.id} task={task} />)}
+          {roots.length === 0 && (
             <div className="rounded-xl border border-dashed border-white/15 p-8 text-center text-sm text-neutral-500">
-              今日のぶんは片づきました。
+              今日のぶんはまだありません。
             </div>
-          )}
-          {done.length > 0 && (
-            <>
-              <div className="mt-4 text-[12px] text-neutral-500">おわったもの（{done.length}）</div>
-              {done.map((task) => row(task, true))}
-            </>
           )}
         </div>
       </div>
