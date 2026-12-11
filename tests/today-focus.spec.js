@@ -122,7 +122,7 @@ test.describe("today の画面", () => {
     await seed({ tasks: [] });
     await open(page);
 
-    await expect(screen(page).locator('[data-today-awake="on"]')).toContainText("画面を消さない");
+    await expect(screen(page).locator('[data-today-awake="on"]')).toHaveText("awake");
     expect(await page.evaluate(() => window.__wakeLockAsked)).toBeGreaterThan(0);
 
     await screen(page).locator("[data-today-close]").click();

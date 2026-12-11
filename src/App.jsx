@@ -5126,15 +5126,18 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
         </div>
         <span
           data-today-awake={awake}
+          // 札は短い英語だけにして、意味は hover の説明に置く。
+          // 帯の幅を食わず、画面の名前（today）とも揃う。
+          title={awake === "on" ? "開いているあいだ、画面を消しません"
+            : awake === "waiting" ? "画面を消さないようにしています"
+            : awake === "failed" ? "画面を保てませんでした"
+            : "この機械では画面を保てません"}
           className={classNames(
-            "ml-auto rounded-full border px-2.5 py-1 text-[11px]",
+            "ml-auto rounded-full border px-2.5 py-1 text-[11px] tracking-wide",
             awake === "on" ? "border-accent-400/40 bg-accent-500/10 text-accent-200" : "border-white/10 text-neutral-500",
           )}
         >
-          {awake === "on" ? "画面を消さない"
-            : awake === "waiting" ? "画面を消さない（準備中）"
-            : awake === "failed" ? "画面を保てませんでした"
-            : "この機械では画面を保てません"}
+          {awake === "on" ? "awake" : awake === "waiting" ? "awake…" : "sleeps"}
         </span>
         <button
           type="button"
