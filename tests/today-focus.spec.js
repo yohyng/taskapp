@@ -21,23 +21,28 @@ const fakeWakeLock = (ok) => Object.defineProperty(navigator, "wakeLock", {
 });
 
 const screen = (page) => page.locator("[data-today-focus-screen]");
+const row = (page, id) => screen(page).locator(`[data-task-id="${id}"]`).first();
+const check = (page, id) => row(page, id).locator('button[aria-label="完了にする"], button[aria-label="未完了に戻す"]').first();
 const open = async (page) => {
   await page.locator("[data-today-focus]").click();
   await expect(screen(page)).toBeVisible();
 };
 
 test.describe("today の画面", () => {
-  test("今日のぶんだけ出る", async ({ page, seed }) => {
+  test("7days の TODAY の列と同じ中身が出る", async ({ page, seed }) => {
     const d = todayKey();
     await seed({
       tasks: [
         t("a", "きょうのやつ", { scheduledDate: d }),
         t("b", "いつかのやつ"),
+        // 終日の帯になっているものは、列の中には出ない（上の帯に出ている）
+        t("c", "終日の帯", { scheduledDate: d, dueDate: d }),
       ],
     });
     await open(page);
     await expect(screen(page)).toContainText("きょうのやつ");
     await expect(screen(page)).not.toContainText("いつかのやつ");
+    await expect(screen(page)).not.toContainText("終日の帯");
     await expect(screen(page).locator("[data-today-left]")).toContainText("のこり 1件");
   });
 
@@ -51,11 +56,13 @@ test.describe("today の画面", () => {
       categories: [{ key: "WORK", label: "WORK", tone: "sky" }],
     });
     await open(page);
-    // 子は親の下にぶら下がる（平らに並べない）
-    await expect(screen(page).locator('[data-today-kids="a"] [data-today-row="c"]')).toBeVisible();
-    // 持ち主の色はそのまま
-    await expect(screen(page).locator('[data-today-row="a"] span[style*="color"]')).toHaveText("おや");
-    await expect(screen(page).locator('[data-today-row="a"] [data-today-project]')).toHaveText("ALPHA");
+    // 子は親より右にずれて出る（平らに並べない）
+    const parentBox = await row(page, "a").boundingBox();
+    const childBox = await row(page, "c").boundingBox();
+    expect(childBox.x).toBeGreaterThan(parentBox.x);
+    // 持ち主の色とプロジェクトはそのまま
+    await expect(row(page, "a").locator('[style*="color"]').first()).toContainText("おや");
+    await expect(row(page, "a")).toContainText("ALPHA");
   });
 
   test("のこりは、ぶら下がっている子も数える", async ({ page, seed }) => {
@@ -81,19 +88,19 @@ test.describe("today の画面", () => {
       ],
     });
     await open(page);
-    await expect(screen(page).locator('[data-today-row="c"]')).toHaveCount(1);
+    await expect(screen(page).locator('[data-task-id="c"]')).toHaveCount(1);
   });
 
   test("押すと完了になり、のこりが減る", async ({ page, seed }) => {
     const d = todayKey();
     await seed({ tasks: [t("a", "やること", { scheduledDate: d })] });
     await open(page);
-    await screen(page).locator('[data-today-row="a"]').click();
+    await check(page, "a").click();
 
     await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a").status).toBe("完了");
     await expect(screen(page).locator("[data-today-left]")).toContainText("今日はおしまい");
     // 終わっても、その場に残る（親子の形が崩れないように）
-    await expect(screen(page).locator('[data-today-row="a"]')).toBeVisible();
+    await expect(row(page, "a")).toBeVisible();
   });
 
   test("足した行はそのまま今日に入る", async ({ page, seed }) => {
@@ -103,7 +110,54 @@ test.describe("today の画面", () => {
     await screen(page).locator("[data-today-add]").press("Enter");
 
     await expect(screen(page)).toContainText("あたらしいやつ");
-    await expect.poll(async () => (await storedTasks(page)).some((x) => x.title === "あたらしいやつ" && x.today)).toBe(true);
+    await expect.poll(async () => {
+      const made = (await storedTasks(page)).find((x) => x.title === "あたらしいやつ");
+      return made ? made.scheduledDate : null;
+    }).toBe(todayKey());
+  });
+
+  test("行をクリックすると、その場で名前を書き直せる", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({ tasks: [t("a", "もとの名前", { scheduledDate: d })] });
+    await open(page);
+    await row(page, "a").locator("div.cursor-pointer, div.cursor-text").first().click();
+    await page.waitForSelector("[data-today-focus-screen] textarea");
+    await page.keyboard.press("End");
+    await page.keyboard.type("＋追記");
+    await page.keyboard.press("Escape");
+
+    await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a").title).toBe("もとの名前＋追記");
+    // 書いている途中の Esc は編集から抜けるだけ。画面は閉じない。
+    await expect(screen(page)).toBeVisible();
+  });
+
+  test("Enter で下に足せて、そのまま今日に入る", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({ tasks: [t("a", "いち", { scheduledDate: d })] });
+    await open(page);
+    await row(page, "a").locator("div.cursor-pointer, div.cursor-text").first().click();
+    await page.waitForSelector("[data-today-focus-screen] textarea");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("に");
+
+    await expect.poll(async () => {
+      const made = (await storedTasks(page)).find((x) => x.title === "に");
+      return made ? made.scheduledDate : null;
+    }).toBe(d);
+  });
+
+  test("/ で種別を変えられる（タスクビューと同じ）", async ({ page, seed }) => {
+    const d = todayKey();
+    await seed({ tasks: [t("a", "見出しにする", { scheduledDate: d })] });
+    await open(page);
+    await row(page, "a").locator("div.cursor-pointer, div.cursor-text").first().click();
+    await page.waitForSelector("[data-today-focus-screen] textarea");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" /トグル");
+    await page.keyboard.press("Enter");
+
+    await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a").blockType).toBe("toggle");
   });
 
   test("Esc と × で閉じる", async ({ page, seed }) => {

@@ -2626,6 +2626,32 @@ function App() {
       });
   }, [filteredTasks]);
 
+  // today の画面に出すもの。7days で TODAY と出ている列の中身そのまま。
+  // 「今日」の数え方はアプリの中に2つある（昔からの today 旗と、日付）。
+  // 画面に TODAY と出ているのは日付のほうなので、そちらに合わせる。
+  const todayColumnTasks = useMemo(() => {
+    const now = new Date();
+    const forDay = rootTasksForDay({ tasks: filteredTasks, projectRules, dateKey: todayKey, date: now, todayKey });
+    const plain = [];
+    const groups = new Set();
+    for (const t of forDay) {
+      const key = `${t.category}::${t.project}`;
+      // 繰り返しルールのあるプロジェクトは、1行ずつではなく束ごと出す（列と同じ）
+      if (t.category && t.project && projectRules?.[key]) groups.add(key);
+      else if (!t.__ghost) plain.push(t);
+    }
+    Object.entries(projectRules || {}).forEach(([key, rule]) => {
+      if (ruleMatchesWeekday(rule, now, todayKey)) groups.add(key);
+    });
+    const grouped = [];
+    groups.forEach((key) => {
+      const [cat, ...rest] = key.split("::");
+      const proj = rest.join("::");
+      grouped.push(...filteredTasks.filter((t) => !t.archived && !t.plain && !t.parentId && t.category === cat && t.project === proj));
+    });
+    return [...plain, ...grouped];
+  }, [filteredTasks, projectRules, todayKey]);
+
   const todayTasks = useMemo(() => {
     return filteredTasks
       .filter((task) => schedIsToday(task, todayKey))
@@ -3151,6 +3177,8 @@ function App() {
   // 同じタスクが複数のビューに描画されるため（例: 日付つきのプレーンタスクは
   // 7days と TRAY の両方に出る）、新規ブロックの編集は先に名乗った1つだけに渡す。
   // 2つ開くと、片方が blur したときに「空なので削除」が走ってブロックごと消える。
+  // Today だけを大きく出す画面。開けているあいだは画面を消させない。
+  const [todayFocus, setTodayFocus] = useState(false);
   const pendingClaimRef = useRef(null);
   const pendingKeepTextRef = useRef(false);
   // 開き直したあとにカーソルを置く位置。行ごと作り直されると各ブロックの
@@ -3170,13 +3198,18 @@ function App() {
     pendingKeepsText: () => pendingKeepTextRef.current,
     pendingCaret: () => pendingCaretRef.current,
     pendingEditId,
-    claimPendingEdit: (id) => {
+    // 同じタスクが複数の画面に出ているとき、いま見ている画面の行だけが
+    // 編集を受け取る。today を開いているのに、裏の 7days の行が先に
+    // 名乗ると、Enter で作った行がどこにも出てこない。
+    activeScope: todayFocus ? "today" : "main",
+    claimPendingEdit: (id, scope = "main") => {
+      if (scope !== (todayFocus ? "today" : "main")) return false;
       if (pendingEditId !== id || pendingClaimRef.current === id) return false;
       pendingClaimRef.current = id;
       setPendingEditId(null);
       return true;
     },
-  }), [addBlockBelow, pendingEditId]);
+  }), [addBlockBelow, pendingEditId, todayFocus]);
 
   const handleMarqueeSelect = useCallback((taskIds, trayIds) => {
     setSelectedIds(new Set(taskIds));
@@ -3390,9 +3423,6 @@ function App() {
     setToast(`${label} のメモに書きとめました`);
     return true;
   }
-
-  // Today だけを大きく出す画面。開けているあいだは画面を消させない。
-  const [todayFocus, setTodayFocus] = useState(false);
 
   // 画面を保つ設定。パネルを閉じても効いたままにしたいので、ここで持つ。
   const keepScreen = useKeepScreen(
@@ -4173,7 +4203,7 @@ function App() {
               className="relative flex min-h-9 min-w-9 items-center justify-center rounded-md border border-accent-400/40 bg-accent-500/15 px-2.5 text-accent-300 transition hover:bg-accent-500/25"
             >
               <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
-              {todayTasks.some((t) => t.status !== "完了") && (
+              {todayColumnTasks.some((t) => t.status !== "完了") && (
                 <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent-400" />
               )}
             </button>
@@ -4932,12 +4962,17 @@ function App() {
     </div>
     {todayFocus && (
       <TodayFocus
-        tasks={todayTasks}
+        tasks={todayColumnTasks}
         childrenOf={childrenOf}
         categoryTone={categoryTone}
         onClose={() => setTodayFocus(false)}
         toggleDone={toggleDone}
         addTask={addTask}
+        upsertTask={upsertTask}
+        removeTask={removeTask}
+        selectedTaskId={selectedTaskId}
+        setSelectedTaskId={setSelectedTaskId}
+        todayKey={todayKey}
       />
     )}
     <DragOverlay dropAnimation={null}>
@@ -4970,8 +5005,9 @@ function App() {
 // 開いているあいだは画面を消させない（手が離れても暗くならない）。
 // 設定の「画面を消さない」とは別に、この画面のあいだだけ取り直す。
 // 設定を切っている人でも、ここを開いているあいだは消えてほしくない。
-function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addTask }) {
+function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addTask, upsertTask, removeTask, selectedTaskId, setSelectedTaskId, todayKey }) {
   const [draft, setDraft] = useState("");
+  const [focusEndId, setFocusEndId] = useState(null);
   const [awake, setAwake] = useState(hasWakeLock ? "waiting" : "unavailable");
   const lockRef = useRef(null);
   const inputRef = useRef(null);
@@ -5042,71 +5078,30 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
   function submitDraft() {
     const title = draft.trim();
     if (!title) return;
-    addTask({ title, category: "", project: "", today: true, plain: true, select: false });
+    // 列と同じ「今日」に入れる。昔からの today 旗だけだと、
+    // 7days の今日の列に出ず、足したのに見当たらないことになる。
+    addTask({ title, category: "", project: "", scheduledDate: todayKey, today: false, plain: true, select: false });
     setDraft("");
   }
 
-  // 色は持ち主の設定をそのまま使う。ただし字の大きさだけは受け取らない。
-  // この画面は大きく出すためのものなので、11px の指定まで連れてくると読めない。
-  const tint = (task) => {
-    const st = taskTextStyle(task);
-    if (!st) return undefined;
-    const rest = { ...st };
-    delete rest.fontSize;
-    return Object.keys(rest).length ? rest : undefined;
+  // 行そのものは 7days と同じ部品を使う。クリックで書き始められ、
+  // Enter で下に足せて、/ で種別も変えられる。ここだけ作り直すと、
+  // タスクビューでできることとすぐ食い違う。
+  const makeIndent = (id) => {
+    const i = roots.findIndex((t) => t.id === id);
+    if (i <= 0) return;
+    upsertTask?.({ id, parentId: roots[i - 1].id });
   };
-
-  // 親子はそのまま出す。子は親の下にぶら下げ、縦線で繋ぐ。
-  // 平らに並べると、どれがどれの中身か分からなくなる。
-  function Row({ task }) {
-    const isDone = task.status === "完了";
-    const tone = categoryTone?.(task.category);
-    const kids = childrenOf?.(task.id) || [];
-    return (
-      <div className="flex flex-col gap-2">
-        <button
-          type="button"
-          data-today-row={task.id}
-          onClick={() => toggleDone(task)}
-          className={classNames(
-            "flex w-full items-start gap-3 rounded-xl border px-4 py-3 text-left transition",
-            isDone
-              ? "border-white/5 bg-white/[0.02] text-neutral-500"
-              : "border-white/10 bg-white/[0.04] ts-text hover:bg-white/[0.08]",
-          )}
-        >
-          {isDone
-            ? <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-accent-400" />
-            : <Circle className="mt-0.5 h-6 w-6 shrink-0 text-neutral-500" />}
-          <span className="min-w-0 flex-1">
-            <span
-              style={isDone ? undefined : tint(task)}
-              className={classNames("block break-words text-[19px] leading-snug", isDone && "line-through")}
-            >
-              {task.title}
-            </span>
-            {task.project && (
-              <span
-                data-today-project
-                className={classNames(
-                  "mt-1.5 inline-block rounded border px-1.5 py-px text-[11px] leading-tight",
-                  tone?.panel,
-                  tone?.accent,
-                )}
-              >
-                {task.project}
-              </span>
-            )}
-          </span>
-        </button>
-        {kids.length > 0 && (
-          <div data-today-kids={task.id} className="ml-5 flex flex-col gap-2 border-l border-white/10 pl-3">
-            {kids.map((kid) => <Row key={kid.id} task={kid} />)}
-          </div>
-        )}
-      </div>
-    );
-  }
+  const makeOutdent = (id) => {
+    upsertTask?.({ id, parentId: null, scheduledDate: todayKey });
+  };
+  // 空の行を消したあとの行き先。ここに居ない行（子）は呼び出し側に任せる。
+  const handleDeleteFocusPrev = (id) => {
+    const i = roots.findIndex((t) => t.id === id);
+    if (i <= 0) return false;
+    setFocusEndId(roots[i - 1].id);
+    return true;
+  };
 
   return (
     <div
@@ -5126,8 +5121,6 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
         </div>
         <span
           data-today-awake={awake}
-          // 札は短い英語だけにして、意味は hover の説明に置く。
-          // 帯の幅を食わず、画面の名前（today）とも揃う。
           title={awake === "on" ? "開いているあいだ、画面を消しません"
             : awake === "waiting" ? "画面を消さないようにしています"
             : awake === "failed" ? "画面を保てませんでした"
@@ -5151,9 +5144,35 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
-          {roots.map((task) => <Row key={task.id} task={task} />)}
+      <div data-block-area className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mx-auto flex w-full max-w-2xl flex-col gap-0.5">
+          {roots.map((task, i) => (
+            <DayTask
+              key={task.id}
+              task={task}
+              listNumber={numberedIndex(roots, i)}
+              siblings={roots}
+              idx={i}
+              big
+              idPrefix="todayfocus"
+              editScope="today"
+              dayDateKey={todayKey}
+              childrenOf={childrenOf}
+              categoryTone={categoryTone}
+              toggleDone={toggleDone}
+              upsertTask={upsertTask}
+              removeTask={removeTask}
+              addTask={addTask}
+              setSelectedTaskId={setSelectedTaskId}
+              selectedTaskId={selectedTaskId}
+              showProjectChip
+              autoFocusEnd={focusEndId === task.id}
+              onFocusEndDone={() => setFocusEndId(null)}
+              onDeleteFocusPrev={handleDeleteFocusPrev}
+              onIndent={() => makeIndent(task.id)}
+              onOutdent={() => makeOutdent(task.id)}
+            />
+          ))}
           {roots.length === 0 && (
             <div className="rounded-xl border border-dashed border-white/15 p-8 text-center text-sm text-neutral-500">
               今日のぶんはまだありません。
@@ -5768,6 +5787,8 @@ function LongPressMenu({ x, y, task, upsertTask, projectsByCategory, categories,
 //   dragDisabled    ドラッグを止める条件
 function useTaskBlock({
   task,
+  // この行がどの画面のものか。今見ている画面の行だけが編集を受け取る。
+  editScope = "main",
   dragId,
   dragData,
   dropId,
@@ -5884,7 +5905,7 @@ function useTaskBlock({
   // 続けて打った文字を取りこぼすので layout 相で入る。
   React.useLayoutEffect(() => {
     if (pendingEditId !== task.id) return;
-    if (!claimPendingEdit?.(task.id)) return;
+    if (!claimPendingEdit?.(task.id, editScope)) return;
     setEditing(true);
     // 既定は空（Enter で作ったばかりのブロック）。中身のあるブロックを
     // 開くときだけ保つ。無条件に空にすると自動保存が中身を消す。
@@ -8930,7 +8951,10 @@ function TrayTask({ task, listNumber, depth = 0, toggleDone, upsertTask, removeT
   );
 }
 
-function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf, categoryTone, toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, onIndent, onOutdent, dayDateKey, autoFocusEnd, onFocusEndDone, onDeleteFocusPrev, showProjectChip, addTask, siblings = [], idx = 0 }) {
+// 7days の行。today の画面も同じものを使う。操作をそこだけ作り直すと、
+// 編集・追加・種別の変更といった「タスクビューでできること」がすぐ食い違う。
+// big は大きく出すとき、idPrefix と editScope は同じ行が二画面に出るとき用。
+function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf, categoryTone, toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, onIndent, onOutdent, dayDateKey, autoFocusEnd, onFocusEndDone, onDeleteFocusPrev, showProjectChip, addTask, siblings = [], idx = 0, big = false, idPrefix = "daytask", editScope = "main" }) {
   const tone = categoryTone(task.category);
   const isDone = task.status === "完了";
   const children = childrenOf?.(task.id) || [];
@@ -8967,13 +8991,14 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   };
 
   return (
-    <div style={depth > 0 ? { marginLeft: depth * 12 } : undefined}>
+    <div style={depth > 0 ? { marginLeft: depth * (big ? 20 : 12) } : undefined}>
       <TaskBlock
         task={task}
         listNumber={listNumber}
-        dragId={`daytask-${task.id}`}
+        editScope={editScope}
+        dragId={`${idPrefix}-${task.id}`}
         dragData={{ type: "task", id: task.id }}
-        dropId={`daytask-drop-${task.id}`}
+        dropId={`${idPrefix}-drop-${task.id}`}
         // 別タスクをこのタスクに重ねると親子化する（プロジェクトにも反映）
         dropData={{ type: "task-in-day", id: task.id }}
         upsertTask={upsertTask}
@@ -8999,7 +9024,9 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         onMergeBack={mergeBack}
         compactGutter
         rowClassName={(b) => classNames(
-          "flex items-start gap-1 rounded px-1.5 py-1 text-[11px] transition hover:bg-white/[0.07] outline-none",
+          big
+            ? "flex items-start gap-2 rounded-lg px-2.5 py-2 text-[13px] transition hover:bg-white/[0.07] outline-none"
+            : "flex items-start gap-1 rounded px-1.5 py-1 text-[11px] transition hover:bg-white/[0.07] outline-none",
           b.focusRingClass,
           b.editing ? "cursor-text" : "cursor-grab",
           b.isSelected && "bg-accent-500/[0.12] ring-1 ring-inset ring-accent-400/40",
@@ -9010,9 +9037,13 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
           b.dropHint === "top" || b.dropHint === "bottom" ? "relative" : null,
           b.isDragging && "opacity-30",
         )}
-        textareaClassName={() => "ts-row-text w-full resize-none overflow-hidden rounded border-b border-white/25 bg-transparent text-[12.5px] font-medium leading-[1.35] ts-text outline-none"}
+        textareaClassName={() => classNames(
+          "ts-row-text w-full resize-none overflow-hidden rounded border-b border-white/25 bg-transparent font-medium ts-text outline-none",
+          big ? "text-[17px] leading-snug" : "text-[12.5px] leading-[1.35]",
+        )}
         titleClassName={(b) => classNames(
-          "ts-row-text break-words [overflow-wrap:anywhere] text-[12.5px] font-medium leading-[1.35] ts-text",
+          "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
+          big ? "text-[17px] leading-snug" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
         )}
@@ -9023,16 +9054,18 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
             aria-label={isDone ? "未完了に戻す" : "完了にする"}
             className={classNames("mt-0.5 shrink-0 transition", isDone ? "text-accent-400" : "text-neutral-600 hover:text-neutral-300")}
           >
-            {isDone ? <CheckCircle2 className="h-3 w-3" /> : <Circle className="h-3 w-3" />}
+            {isDone
+              ? <CheckCircle2 className={big ? "h-5 w-5" : "h-3 w-3"} />
+              : <Circle className={big ? "h-5 w-5" : "h-3 w-3"} />}
           </button>
         )}
         titleExtra={() => showProjectChip && task.project && (
-          <span className={classNames("mt-0.5 inline-block rounded border px-1 py-px text-[9px] leading-none", tone.panel, tone.accent)}>
+          <span className={classNames("mt-0.5 inline-block rounded border px-1 py-px leading-none", big ? "text-[11px]" : "text-[9px]", tone.panel, tone.accent)}>
             {task.project}
           </span>
         )}
         meta={() => !showProjectChip && task.project && depth === 0 && !hideProject && (
-          <div className={classNames("mt-0.5 truncate text-[9px]", task.category ? tone.accent : "text-neutral-500")}>{task.project}</div>
+          <div className={classNames("mt-0.5 truncate", big ? "text-[11px]" : "text-[9px]", task.category ? tone.accent : "text-neutral-500")}>{task.project}</div>
         )}
       />
       {!folded && children.map((child, i) => (
@@ -9044,6 +9077,9 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
           addTask={addTask}
           siblings={children}
           idx={i}
+          big={big}
+          idPrefix={idPrefix}
+          editScope={editScope}
           dayDateKey={dayDateKey}
           childrenOf={childrenOf}
           categoryTone={categoryTone}
