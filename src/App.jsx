@@ -29,6 +29,7 @@ import { retryDelay } from "./lib/save-retry";
 import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
+import { pjTagFor, styleWithPjTag, resolvePjTag } from "./lib/pj-tag";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -792,6 +793,9 @@ const BlockEditContext = React.createContext({ addBlockBelow: null, markForEdit:
 function useBlockEdit() {
   return React.useContext(BlockEditContext);
 }
+
+// タスクを id で引く表。札（もといた PJ の箱）の名前と色を、見出しの今の姿で出すのに使う。
+const TaskMapContext = React.createContext(null);
 
 // トグルの開閉。見た目だけの設定なので端末内に持ち、画面をまたいで分け合う。
 // 本文・TRAY・7days・一覧のどこで閉じても、同じ行は同じ状態で出る。
@@ -1585,6 +1589,7 @@ function App() {
         id: src.id, parentId: dst.id,
         category: ownProject ? dragged.category : target.category,
         project: ownProject ? dragged.project : target.project,
+        ...pjTagPatch(dragged),
         scheduledDate: "", today: false, thisWeek: false, ...OUT_OF_PAGE,
       });
       setToast(`親子化：「${target.title}」の子タスクにしました`);
@@ -1603,6 +1608,7 @@ function App() {
       upsertTask({
         id: src.id, scheduledDate: dst.date, today: false, thisWeek: false, parentId: null,
         ...(keepProject ? {} : { category: "", project: "" }),
+        ...pjTagPatch(dragged),
         ...OUT_OF_PAGE,
       });
       const where = dst.date === tKey ? "今日" : dst.label;
@@ -2757,6 +2763,13 @@ function App() {
   // その日の並びは tasks の並び順そのものなので、配列の上で動かす。
   // 置き場所（日・親・プロジェクト）は相手に揃える。隣に入れたのに
   // 別の日や別の束に残ると、並べ替えたつもりが消えたように見える。
+  // PJ の箱（本文の見出しで区切った箱）から出るときに、もといた箱の札を付ける。
+  function pjTagPatch(task, rows = snapshot().tasks) {
+    if (!task?.pageId) return {};
+    const tag = pjTagFor(task, rows);
+    return tag ? { style: styleWithPjTag(task.style, tag) } : {};
+  }
+
   function moveDayTask(dragId, targetId, after) {
     if (!dragId || !targetId || dragId === targetId) return;
     commitTasks((prev) => {
@@ -2769,6 +2782,7 @@ function App() {
       const next = [...rest];
       next.splice(after ? to + 1 : to, 0, {
         ...moved,
+        ...pjTagPatch(moved, prev),
         parentId: target.parentId ?? null,
         scheduledDate: target.parentId ? "" : (target.scheduledDate || ""),
         // プロジェクトのタスクは、自分のプロジェクトを保つ。無ければ相手に揃える。
@@ -3212,6 +3226,8 @@ function App() {
   function intoPage(task, pageId) {
     if (task.pageId === pageId) return {};
     return {
+      // 箱に戻ったら、もといた箱の札は要らない
+      ...(task.style?.pjTag ? { style: styleWithPjTag(task.style, null) } : {}),
       pageId,
       plain: true,
       scheduledDate: "",
@@ -4439,6 +4455,7 @@ function App() {
     <SlashContext.Provider value={slashValue}>
     <BlockEditContext.Provider value={blockEditValue}>
     <ToggleFoldContext.Provider value={toggleFoldValue}>
+    <TaskMapContext.Provider value={taskMap}>
     <DndContext sensors={sensors} collisionDetection={taskFirstCollision} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
     {/* 画面の高さに収める。はみ出した分は、下の枠それぞれの中で転がす。 */}
     <div data-app-root className="flex h-[100dvh] flex-col overflow-hidden ts-bg ts-text" style={{ fontFamily: appFontCss }}>
@@ -5363,6 +5380,7 @@ function App() {
       {activeDrag?.type === "project" && <div className="whitespace-nowrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-xs font-semibold ts-text shadow-2xl opacity-95">{activeDrag.project}</div>}
     </DragOverlay>
     </DndContext>
+    </TaskMapContext.Provider>
     </ToggleFoldContext.Provider>
     </BlockEditContext.Provider>
     </SlashContext.Provider>
@@ -9416,6 +9434,10 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   // トグルにして閉じているあいだは、ぶら下がりを隠す
   const folded = useFolded(task);
   const { markForEdit } = useBlockEdit();
+  // 名前の後ろに出す札
+  const taskById = React.useContext(TaskMapContext);
+  const pjTag = resolvePjTag(task.style?.pjTag, taskById);
+  const showProject = !!task.project && !hideProject && (showProjectChip || depth === 0);
 
   // 本文と同じ操作感にするぶん、ブロックの操作も同じだけ用意する。
   // 渡し忘れると、Enter も行頭 Backspace も黙って何も起きない。
@@ -9498,8 +9520,8 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         )}
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
-          // 名前のすぐ後ろにプロジェクトの札を並べるため、行の中に流す
-          task.project && "inline",
+          // 名前のすぐ後ろに札を並べるため、行の中に流す
+          (task.project || task.style?.pjTag) && "inline",
           big ? "text-[18px] leading-[1.25] sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
@@ -9516,20 +9538,39 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
               : <Circle className={big ? "h-6 w-6" : "h-3 w-3"} />}
           </button>
         )}
-        // プロジェクトに紐づいたタスクは、名前の後ろにプロジェクトの札を付ける（カテゴリの色）。
-        // プロジェクトの束の中（hideProject）では、見出しと同じなので付けない。
-        titleExtra={() => task.project && !hideProject && (showProjectChip || depth === 0) && (
-          <span
-            data-project-chip={task.project}
-            className={classNames(
-              "ml-1.5 inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
-              big ? "text-[12px]" : "text-[9.5px]",
-              tone.panel,
-              tone.accent,
+        // 名前のすぐ後ろに札を並べる。
+        //   もといた PJ の箱の札 … 見出しの色（箱から 7days へ持ってきたもの）
+        //   プロジェクトの札     … カテゴリの色（プロジェクトの束の中では見出しと同じなので出さない）
+        titleExtra={() => (
+          <>
+            {pjTag && (
+              <span
+                data-pj-tag={pjTag.label}
+                title={`もといた PJ の箱：${pjTag.label}`}
+                className={classNames(
+                  "ml-1.5 inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
+                  big ? "text-[12px]" : "text-[9.5px]",
+                  !pjTag.color && "border-white/20 bg-white/[0.06] text-neutral-300",
+                )}
+                style={pjTag.color ? { color: pjTag.color, borderColor: `${pjTag.color}66`, backgroundColor: `${pjTag.color}1f` } : undefined}
+              >
+                {pjTag.label}
+              </span>
             )}
-          >
-            {task.project}
-          </span>
+            {showProject && (
+              <span
+                data-project-chip={task.project}
+                className={classNames(
+                  "ml-1.5 inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
+                  big ? "text-[12px]" : "text-[9.5px]",
+                  tone.panel,
+                  tone.accent,
+                )}
+              >
+                {task.project}
+              </span>
+            )}
+          </>
         )}
       />
       {!folded && children.map((child, i) => (
