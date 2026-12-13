@@ -239,3 +239,49 @@ test.describe("終日の帯：名前を書き換える", () => {
     await expect(page.locator("[data-span-rename]")).toHaveCount(0);
   });
 });
+
+test.describe("終日の帯：締め切りの日付を選ぶ", () => {
+  test("〆の日付を押して選ぶと、締め切りが変わる", async ({ page, seed }) => {
+    await seed({
+      tasks: [{
+        id: "s1", title: "ふるさと納税", category: "", project: "", status: "未着手",
+        parentId: null, archived: false, plain: true, scheduledDate: weekKey(1), dueDate: weekKey(1),
+        stock: false, style: null, pageId: null, rowKey: null, col: 0, colWidth: null,
+      }],
+    });
+    const input = bar(page).locator("[data-span-date]");
+    await expect(input).toHaveValue(weekKey(1));
+    await input.fill(weekKey(3));
+
+    await expect.poll(async () => (await storedTask(page, "s1")).dueDate).toBe(weekKey(3));
+    expect((await storedTask(page, "s1")).scheduledDate).toBe(weekKey(1));
+  });
+
+  test("始まりより前の日を選んだら、始まりもそこへ揃う", async ({ page, seed }) => {
+    await seed({
+      tasks: [{
+        id: "s1", title: "まえへ", category: "", project: "", status: "未着手",
+        parentId: null, archived: false, plain: true, scheduledDate: weekKey(3), dueDate: weekKey(4),
+        stock: false, style: null, pageId: null, rowKey: null, col: 0, colWidth: null,
+      }],
+    });
+    await bar(page).locator("[data-span-date]").fill(weekKey(1));
+    await expect.poll(async () => (await storedTask(page, "s1")).dueDate).toBe(weekKey(1));
+    expect((await storedTask(page, "s1")).scheduledDate).toBe(weekKey(1));
+  });
+
+  test("日付を押しても、帯をつかんだことにはならない", async ({ page, seed }) => {
+    await seed({
+      tasks: [{
+        id: "s1", title: "うごかない", category: "", project: "", status: "未着手",
+        parentId: null, archived: false, plain: true, scheduledDate: weekKey(1), dueDate: weekKey(1),
+        stock: false, style: null, pageId: null, rowKey: null, col: 0, colWidth: null,
+      }],
+    });
+    await bar(page).locator("[data-span-date]").click();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    expect((await storedTask(page, "s1")).dueDate).toBe(weekKey(1));
+    await expect(bar(page)).not.toHaveClass(/opacity-50/);
+  });
+});

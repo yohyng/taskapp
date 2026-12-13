@@ -8781,7 +8781,7 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
 
   // 帯そのものをつかんで、曜日の中に落とすと「その日のタスク」に戻る。
   function grabBody(e) {
-    if (!onMoveToDay || !bar.taskId || e.target.closest("[data-span-grab],[data-span-done]")) return;
+    if (!onMoveToDay || !bar.taskId || e.target.closest("[data-span-grab],[data-span-done],[data-span-date]")) return;
     e.preventDefault();
     const from = { x: e.clientX, y: e.clientY };
     let moved = false;
@@ -8899,7 +8899,29 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
           {bar.label}
         </span>
       )}
-      {bar.kind === "due" && <span className="ml-auto shrink-0 pl-1 opacity-70">{bar.extendsRight ? `〜${bar.dueDate.slice(5).replace("-", "/")}→` : `〆${bar.dueDate.slice(5).replace("-", "/")}`}</span>}
+      {bar.kind === "due" && (
+        // 締め切りの日付は、押すと日付を選べる。見た目の文字の上に、透明な日付欄を重ねる
+        // （iPad は触れるとそのまま日付の輪が出る。PC は押したときに選ぶ画面を開く）。
+        <span className="relative ml-auto shrink-0 pl-1 opacity-70 hover:opacity-100">
+          {bar.extendsRight ? `〜${bar.dueDate.slice(5).replace("-", "/")}→` : `〆${bar.dueDate.slice(5).replace("-", "/")}`}
+          {editable && (
+            <input
+              type="date"
+              data-span-date
+              aria-label="締め切りの日付を選ぶ"
+              title="押すと締め切りの日付を選べます"
+              value={bar.dueDate}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                try { e.currentTarget.showPicker?.(); } catch { /* 開けない機械は、そのまま触って選ぶ */ }
+              }}
+              onChange={(e) => { if (e.target.value) onChange(bar.taskId, "end", e.target.value); }}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            />
+          )}
+        </span>
+      )}
       {bar.kind === "repeat" && bar.rangeEndDay != null && <span className="ml-auto shrink-0 pl-1 opacity-60">{bar.extendsRight ? `〜${bar.rangeEndDay}日→` : `〜${bar.rangeEndDay}日`}</span>}
       {bar.kind === "repeat" && bar.rangeEndDay == null && bar.extendsRight && <span className="ml-auto shrink-0 pl-1 opacity-50">→</span>}
       {editable && (
