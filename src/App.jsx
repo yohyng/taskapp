@@ -8762,9 +8762,25 @@ const DAY_LABELS = ["🌙月", "🔥火", "🌊水", "🌳木", "🪙金", "🪐
 
 // 日をまたぐ帯。端をつまんで左右に伸ばすと、始まりと締め切りが動く。
 // 列の幅は帯が入っているグリッドから測る（曜日の列と同じ割り付け）。
-function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay }) {
+function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
   const ref = useRef(null);
   const editable = bar.kind === "due" && !!bar.taskId && !!onChange;
+  // 名前を押したら、その場で書き換えられる（締め切りの帯だけ。繰り返しの帯はプロジェクトの名前）
+  const canRename = bar.kind === "due" && !!bar.taskId && !!onRename;
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(bar.label);
+  // つかんで動かしたあとの「押した」は、書き換えの始まりにしない
+  const movedRef = useRef(false);
+  function startRename() {
+    if (!canRename) return;
+    setDraft(bar.label);
+    setRenaming(true);
+  }
+  function finishRename(save) {
+    setRenaming(false);
+    const title = draft.trim();
+    if (save && title && title !== bar.label) onRename(bar.taskId, title);
+  }
 
   // 帯そのものをつかんで、曜日の中に落とすと「その日のタスク」に戻る。
   function grabBody(e) {
@@ -8780,6 +8796,7 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       ref.current?.classList.remove("opacity-50");
+      movedRef.current = moved;
       if (!moved) return;
       const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-day-col]");
       const key = el?.getAttribute("data-day-col");
@@ -8854,7 +8871,37 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
           {bar.isDone ? "✓" : <span className="sr-only">完了にする</span>}
         </button>
       )}
-      <span className={classNames("truncate", bar.isDone && "line-through")}>{bar.label}</span>
+      {renaming ? (
+        <input
+          data-span-rename
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onFocus={(e) => e.target.select()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") { e.preventDefault(); finishRename(true); }
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishRename(false); }
+          }}
+          onBlur={() => finishRename(true)}
+          className="min-w-0 flex-1 rounded bg-black/30 px-1 py-0.5 text-[11px] font-medium leading-none text-inherit outline-none ring-1 ring-white/30"
+        />
+      ) : (
+        <span
+          data-span-label
+          onClick={(e) => {
+            if (movedRef.current) { movedRef.current = false; return; }
+            if (!canRename) return;
+            e.stopPropagation();
+            startRename();
+          }}
+          title={canRename ? "押すと名前を書き換えられます" : undefined}
+          className={classNames("truncate", canRename && "cursor-text", bar.isDone && "line-through")}
+        >
+          {bar.label}
+        </span>
+      )}
       {bar.kind === "due" && <span className="ml-auto shrink-0 pl-1 opacity-70">{bar.extendsRight ? `〜${bar.dueDate.slice(5).replace("-", "/")}→` : `〆${bar.dueDate.slice(5).replace("-", "/")}`}</span>}
       {bar.kind === "repeat" && bar.rangeEndDay != null && <span className="ml-auto shrink-0 pl-1 opacity-60">{bar.extendsRight ? `〜${bar.rangeEndDay}日→` : `〜${bar.rangeEndDay}日`}</span>}
       {bar.kind === "repeat" && bar.rangeEndDay == null && bar.extendsRight && <span className="ml-auto shrink-0 pl-1 opacity-50">→</span>}
@@ -9019,6 +9066,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
             onChange={setSpanEdge}
             onDone={(id) => { const t = tasks.find((x) => x.id === id); if (t) toggleDone(t); }}
             onMoveToDay={moveBarToDay}
+            onRename={(id, title) => upsertTask({ id, title })}
           />
         ))}
       </div>
@@ -9171,6 +9219,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
                   onChange={setSpanEdge}
                   onDone={(id) => { const t = tasks.find((x) => x.id === id); if (t) toggleDone(t); }}
                   onMoveToDay={moveBarToDay}
+                  onRename={(id, title) => upsertTask({ id, title })}
                 />
               ))}
             </div>

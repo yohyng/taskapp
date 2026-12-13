@@ -196,3 +196,46 @@ test.describe("帯のドラッグが、ほかの操作とぶつからない", ()
     await expect(page.getByText("件選択中", { exact: false })).toHaveCount(0);
   });
 });
+
+test.describe("終日の帯：名前を書き換える", () => {
+  const seedBar = (seed) => seed({
+    tasks: [{
+      id: "s1", title: "NDAつくる", category: "", project: "", status: "未着手",
+      parentId: null, archived: false, plain: true, scheduledDate: weekKey(1), dueDate: weekKey(1),
+      stock: false, style: null, pageId: null, rowKey: null, col: 0, colWidth: null,
+    }],
+  });
+
+  test("名前を押すとその場で書き換えられ、Enter で決まる", async ({ page, seed }) => {
+    await seedBar(seed);
+    await bar(page).locator("[data-span-label]").click();
+    const input = bar(page).locator("[data-span-rename]");
+    await expect(input).toBeFocused();
+    await input.fill("NDAをつくって送る");
+    await input.press("Enter");
+
+    await expect.poll(async () => (await storedTask(page, "s1")).title).toBe("NDAをつくって送る");
+    await expect(bar(page)).toContainText("NDAをつくって送る");
+  });
+
+  test("Esc なら書き換えずに戻る", async ({ page, seed }) => {
+    await seedBar(seed);
+    await bar(page).locator("[data-span-label]").click();
+    await bar(page).locator("[data-span-rename]").fill("やめておく");
+    await bar(page).locator("[data-span-rename]").press("Escape");
+
+    await expect(bar(page).locator("[data-span-rename]")).toHaveCount(0);
+    expect((await storedTask(page, "s1")).title).toBe("NDAつくる");
+  });
+
+  test("帯をつかんで動かしたときは、書き換えに入らない", async ({ page, seed }) => {
+    await seedBar(seed);
+    const box = await bar(page).locator("[data-span-label]").boundingBox();
+    await page.mouse.move(box.x + 5, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 40, box.y + box.height / 2 + 30, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    await expect(page.locator("[data-span-rename]")).toHaveCount(0);
+  });
+});
