@@ -1680,6 +1680,9 @@ function App() {
   // 本人は送れたつもりで次の端末を開くので、そこで気づけない。
   const saveFailRef = useRef(0);
   const saveRetryTimer = useRef(null);
+  // 分類・繰り返し・並び順は、変わっていないのに毎回送っていた。
+  // 投げる本数が増えるほど、弱い回線では落ちる機会も増える。
+  const sentMetaRef = useRef({ categories: null, projectRules: null, projectOrder: null });
   const [saveTick, setSaveTick] = useState(0);
   // 画面に戻ったとき・通信が戻ったときは、間を置かずにもう一度試す
   useEffect(() => {
@@ -1710,7 +1713,19 @@ function App() {
           .filter(({ item, idx }) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }))
           .map(({ item, idx }) => ({ ...item, sortOrder: idx }));
         if (deletedTaskIds.length || deletedTrayIds.length) addSyncLog(`💾 保存時削除 task:${deletedTaskIds.length}件 tray:${deletedTrayIds.length}件`)
-        saveToSupabase({ ...data, tasks: changedTasks, inboxItems: changedInbox, deletedTaskIds, deletedTrayIds }).then((err) => {
+        const shape = (value) => { try { return JSON.stringify(value); } catch { return null; } };
+        const sentMeta = sentMetaRef.current;
+        const metaNow = { categories: shape(categories), projectRules: shape(projectRules), projectOrder: shape(projectOrder) };
+        saveToSupabase({
+          ...data,
+          tasks: changedTasks,
+          inboxItems: changedInbox,
+          categories: metaNow.categories === sentMeta.categories ? [] : categories,
+          projectRules: metaNow.projectRules === sentMeta.projectRules ? {} : projectRules,
+          projectOrder: metaNow.projectOrder === sentMeta.projectOrder ? {} : projectOrder,
+          deletedTaskIds,
+          deletedTrayIds,
+        }).then((err) => {
           clearTimeout(saveRetryTimer.current);
           if (err) {
             saveFailRef.current += 1;
@@ -1720,6 +1735,7 @@ function App() {
           } else {
             if (saveFailRef.current) addSyncLog(`✅ 送り直しました（${saveFailRef.current}回目で成功）`);
             saveFailRef.current = 0;
+            sentMetaRef.current = metaNow;
             rememberSynced(tasks, inboxItems);
           }
           // 置き場が無い項目は黙って落としている。気づけないので一度だけ知らせる。

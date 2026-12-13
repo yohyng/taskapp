@@ -318,15 +318,15 @@ export async function saveToSupabase({ tasks, categories, projectRules, projectO
       projects,
     }))
 
-    const tasksResult = await upsertTasksTolerantly(() => tasks.map(taskToRow))
-
-    const results = await Promise.all([
-      Promise.resolve(tasksResult),
-      supabase.from('categories').upsert(categories.map(categoryToRow), { onConflict: 'id' }),
-      supabase.from('project_rules').upsert(projectRulesToRows(projectRules), { onConflict: 'id' }),
-      supabase.from('project_order').upsert(orderRows, { onConflict: 'category' }),
-      upsertChunked('tray_items', inboxItems.map(trayToRow), 'id'),
-    ])
+    // 一度に何本も投げると、弱い回線では「どれか」が落ちる（落ちる先は毎回変わる）。
+    // 順番に1本ずつ送る。少し遅くなるが、落ちる確率はずっと下がる。
+    // 中身が無いものは、そもそも投げない。
+    const results = []
+    results.push(tasks.length ? await upsertTasksTolerantly(() => tasks.map(taskToRow)) : { error: null })
+    results.push(await upsertChunked('categories', categories.map(categoryToRow), 'id'))
+    results.push(await upsertChunked('project_rules', projectRulesToRows(projectRules), 'id'))
+    results.push(await upsertChunked('project_order', orderRows, 'category'))
+    results.push(await upsertChunked('tray_items', inboxItems.map(trayToRow), 'id'))
     const labels = ['tasks', 'categories', 'project_rules', 'project_order', 'tray_items']
     const errors = []
     results.forEach((r, i) => { if (r.error) { console.error(`[db] save error (${labels[i]})`, r.error); errors.push(`${labels[i]}: ${r.error.message}`) } })
