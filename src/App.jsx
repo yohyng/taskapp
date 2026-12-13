@@ -1777,6 +1777,7 @@ function App() {
             saveRetryTimer.current = setTimeout(() => setSaveTick((n) => n + 1), wait);
           } else {
             if (saveFailRef.current) addSyncLog(`✅ 送り直しました（${saveFailRef.current}回目で成功）`);
+            else if (changedTasks.length >= 20) addSyncLog(`💾 ${changedTasks.length}件を送りました`);
             saveFailRef.current = 0;
             sentMetaRef.current = metaNow;
             rememberSent(changedTasks, deletedTaskIds);
@@ -1815,7 +1816,9 @@ function App() {
     if (remote.tasks === undefined) return;
     const deletedTasks = getTombstoneSet(TOMBSTONE_TASKS_KEY);
     const remoteTaskIds = new Set((remote.tasks || []).map((t) => t.id));
-    let hardFields = absentFieldsRef.current;
+    // 置き場に無い列は、読み直しのたびに見直す（SQL で足した列に、開き直さず気づく）
+    let hardFields = initial ? absentFieldsRef.current : fieldsForColumns(remote.absentColumns || []);
+    if (!initial) absentFieldsRef.current = hardFields;
     let softFields = [];
     if (initial) {
       if (deletedTasks.size) addSyncLog(`🔍 tombstone ${[...deletedTasks].length}件 remote残存:${[...deletedTasks].filter((id) => remoteTaskIds.has(id)).length}件`);
@@ -1855,7 +1858,7 @@ function App() {
       const mine = new Map(local.map((t) => [t.id, t]));
       // 並びのキーが向こうにあれば、そちらの順に並べる（キャッシュを消した端末でも崩れない）
       const incoming = arrangeByKeys(restoreLocalOrder(incomingTasks.filter((t) => !deletedTasks.has(t.id)), local));
-      setTasks(incoming.map((t) => mergeRow(t, mine.get(t.id))));
+      commitRemoteTasks(incoming.map((t) => mergeRow(t, mine.get(t.id))));
       // 「同期済み」には向こうの姿を覚えておく。手元を残したぶんは差分として
       // 残るので、列ができていれば次の保存で送られる。
       rememberSynced(incoming, null);
@@ -1874,7 +1877,7 @@ function App() {
     syncedTasksRef.current = got.synced;
     persistSyncedSoon();
     const arranged = arrangeByKeys(got.rows);
-    if (got.added.length || got.updated.length || got.removed.length || arranged !== got.rows) setTasks(arranged);
+    if (got.added.length || got.updated.length || got.removed.length || arranged !== got.rows) commitRemoteTasks(arranged);
     const parts = [];
     if (got.added.length) parts.push(`追加${got.added.length}`);
     if (got.updated.length) parts.push(`更新${got.updated.length}`);
@@ -1986,6 +1989,9 @@ function App() {
 
   const [realtimeStatus, setRealtimeStatus] = useState("connecting");
   const realtimeStatusRef = useRef("connecting");
+  // いま生きている口の番号。作り直したあと、古い口から遅れて届く知らせ
+  // （閉じた・切れた）で、新しい口の状態を上書きしないために使う。
+  const realtimeGenRef = useRef(0);
   // 受け取り口を繋ぎ直すための番号。上げると口を作り直す。
   const [realtimeEpoch, setRealtimeEpoch] = useState(0);
 
@@ -2005,7 +2011,9 @@ function App() {
   useEffect(() => {
     const revive = (reason) => {
       if (document.visibilityState !== "visible") return;
-      if (realtimeStatusRef.current !== "SUBSCRIBED") setRealtimeEpoch((n) => n + 1);
+      // 切れたと分かっているときだけ作り直す。繋ぎかけ（connecting）のうちに
+      // 作り直すと、つながる前に捨ててしまう。ふつうの切断は supabase-js が自分で繋ぎ直す。
+      if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(realtimeStatusRef.current)) setRealtimeEpoch((n) => n + 1);
       pullRemoteRef.current(reason);
     };
     const onVisible = () => revive("画面に戻った");
@@ -2026,19 +2034,19 @@ function App() {
 
   // Realtime: 他デバイスの変更を即時反映
   useEffect(() => {
+    const gen = ++realtimeGenRef.current;
+    const live = () => gen === realtimeGenRef.current;
     const unsubscribe = subscribeRealtime({
       // 変更のあった「その行だけ」を画面に反映（全件読み直しせずチラつきを防ぐ）
       onTaskChange: (payload) => {
-        if (!supabaseReadyRef.current) return;
+        if (!live() || !supabaseReadyRef.current) return;
         if (payload?.eventType === 'DELETE') {
           const id = payload.old?.id;
           if (!id) return;
           addSyncLog('📡 Realtime: タスク削除受信');
-          setTasks((prev) => {
-            const got = removeRemoteRow({ local: prev, id, synced: syncedTasksRef.current });
-            syncedTasksRef.current = got.synced;
-            return got.rows;
-          });
+          const got = removeRemoteRow({ local: snapshot().tasks, id, synced: syncedTasksRef.current });
+          syncedTasksRef.current = got.synced;
+          commitRemoteTasks(got.rows);
           persistSyncedSoon();
           return;
         }
@@ -2049,23 +2057,24 @@ function App() {
         //   送信待ちの行は巻き戻さない（自分の保存の折り返しも、ここで止まる）
         //   新しい行は、いちばん上ではなく後ろに足す
         //   置き場が無い項目は向こうが空で来るので、手元を残す（段組みをほどかない）
-        setTasks((prev) => {
-          const got = mergeRemoteRows({
-            local: prev,
-            remote: [fromRemote],
-            synced: syncedTasksRef.current,
-            tombstones: getTombstoneSet(TOMBSTONE_TASKS_KEY),
-            mergeRow: (incoming, here) => normalizeTask(mergeKeepingLocal(incoming, here, absentFieldsRef.current, [])),
-          });
-          syncedTasksRef.current = got.synced;
-          // 並びのキーが変わった行は、その位置へ動かす
-          return got.added.length || got.updated.length ? arrangeByKeys(got.rows) : prev;
+        // 更新の関数の中で覚え（ref）を書き換えると、React がその関数を2回呼んだとき
+        // （開発時の StrictMode や、描画のやり直し）に2回目が「送信待ち」と誤って
+        // 判断し、届いた変更を捨ててしまう。手元の書き込みと同じく、外で計算して当てる。
+        const got = mergeRemoteRows({
+          local: snapshot().tasks,
+          remote: [fromRemote],
+          synced: syncedTasksRef.current,
+          tombstones: getTombstoneSet(TOMBSTONE_TASKS_KEY),
+          mergeRow: (incoming, here) => normalizeTask(mergeKeepingLocal(incoming, here, absentFieldsRef.current, [])),
         });
+        syncedTasksRef.current = got.synced;
         persistSyncedSoon();
-        addSyncLog('📡 Realtime: タスク更新受信');
+        // 並びのキーが変わった行は、その位置へ動かす
+        if (got.added.length || got.updated.length) commitRemoteTasks(arrangeByKeys(got.rows));
+        addSyncLog(got.kept.length ? '📡 Realtime: タスク更新受信（手元が送信待ちのため、手元を優先）' : '📡 Realtime: タスク更新受信');
       },
       onTrayChange: (payload) => {
-        if (!supabaseReadyRef.current) return;
+        if (!live() || !supabaseReadyRef.current) return;
         if (payload?.eventType === 'DELETE') {
           const id = payload.old?.id;
           if (!id) return;
@@ -2111,6 +2120,8 @@ function App() {
         });
       },
       onStatusChange: (status, err) => {
+        // 作り直したあとの古い口の知らせは捨てる
+        if (!live()) return;
         setRealtimeStatus(status);
         realtimeStatusRef.current = status;
         // 繋がった・切れたを残す。緑なのに何も来ない、を見分けるため。
@@ -2237,6 +2248,15 @@ function App() {
     setProjectOrder(next.projectOrder || {});
     setInboxItems(next.inboxItems || []);
     return true;
+  }
+
+  // 向こうから届いた内容を当てる。手元の書き込み（commitState）と同じく、最新の写し
+  // （stateRef）を同期的に進めてから画面へ渡す。取り消しの履歴には積まない（自分の操作ではない）。
+  function commitRemoteTasks(nextTasks) {
+    const current = stateRef.current;
+    if (!current || nextTasks === current.tasks) return;
+    stateRef.current = { ...current, tasks: nextTasks };
+    setTasks(nextTasks);
   }
 
   function commitTasks(updater) {
@@ -2390,7 +2410,9 @@ function App() {
     commitTasks((prev) => prev.map((task) => (task.id === resolved.id ? normalizeTask({ ...task, ...resolved }) : task)));
   }
 
-  function addTask({ title, category, project, parentId = null, thisWeek = false, today = false, dueDate = "", plain = false, select = false, scheduledDate = "", afterId = null, silent = false, canvasX = null, canvasY = null, pageId = null, blockType = "task", allowEmpty = false, rowKey = null, col = 0, colWidth = null, blockText = false }) {
+  // atEnd: 末尾に足す（列の下の「追加…」欄から足したとき）。
+  // 指定が無ければ、これまでどおり先頭に足す（上の入力欄・メモなど）。
+  function addTask({ title, category, project, parentId = null, thisWeek = false, today = false, dueDate = "", plain = false, select = false, scheduledDate = "", afterId = null, atEnd = false, silent = false, canvasX = null, canvasY = null, pageId = null, blockType = "task", allowEmpty = false, rowKey = null, col = 0, colWidth = null, blockText = false }) {
     const clean = blockText ? normalizeBlockText(title) : normalizeTitle(title);
     // ページ本文は空のブロックも成立する（Notion と同じ）
     if (!clean && !allowEmpty) return null;
@@ -2427,7 +2449,7 @@ function App() {
           return next;
         }
       }
-      return [newTask, ...prev];
+      return atEnd ? [...prev, newTask] : [newTask, ...prev];
     });
     if (select) setSelectedTaskId(newTask.id);
     if (!silent) setToast(parent ? "子タスクを追加：親のCategory / Projectを継承しました" : "タスクを追加しました");
@@ -5382,7 +5404,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
     if (!title) return;
     // 列と同じ「今日」に入れる。昔からの today 旗だけだと、
     // 7days の今日の列に出ず、足したのに見当たらないことになる。
-    addTask({ title, category: "", project: "", scheduledDate: todayKey, today: false, plain: true, select: false });
+    addTask({ title, category: "", project: "", scheduledDate: todayKey, today: false, plain: true, select: false, atEnd: true });
     setDraft("");
   }
 
@@ -8827,7 +8849,8 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     const title = (titleArg ?? newTitles[dateKey] ?? "").trim();
     if (!title) return null;
     // addTask は App 側の commitTasks を内包しているので、scheduledDate を含むタスクを渡す
-    const created = addTask({ title, category: "", project: "", scheduledDate: dateKey, plain: true, today: false, thisWeek: false });
+    // 下の「追加…」欄から足すので、その日のいちばん下に入れる
+    const created = addTask({ title, category: "", project: "", scheduledDate: dateKey, plain: true, today: false, thisWeek: false, atEnd: true });
     setNewTitles((prev) => ({ ...prev, [dateKey]: "" }));
     return created;
   }
@@ -9750,7 +9773,8 @@ function TaskInspector({ task, taskMap, categories, projectsByCategory, upsertTa
   const parent = task.parentId ? taskMap.get(task.parentId) : null;
   const siblingProjects = projectsByCategory[task.category] || [];
   function createSubTask() {
-    const created = addTask({ title: subTitle, parentId: task.id });
+    // 子の一覧の下の欄から足すので、いちばん下の子にする
+    const created = addTask({ title: subTitle, parentId: task.id, atEnd: true });
     if (created) setSubTitle("");
   }
   return (

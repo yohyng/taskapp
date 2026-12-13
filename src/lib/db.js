@@ -283,6 +283,7 @@ export async function selectAllRows(table, orderBy = ['id'], client = supabase) 
   }
 }
 
+let bootLoadMarked = false
 export async function loadFromSupabase() {
   if (!isSupabaseEnabled) return null
   const started = nowMs()
@@ -318,10 +319,17 @@ export async function loadFromSupabase() {
 
     // 列が無いと分かったら、送るのをやめて画面にも知らせる。
     // 保存でエラーになるまで待たずに、読み込んだ時点で気づける。
+    // 逆に、あとから SQL で足された列は、次の読み直しで使い始める（開き直さなくてよい）。
     const absentColumns = absentTaskColumns(taskRows)
     absentColumns.forEach(disableOptionalColumn)
+    if (taskRows.length) {
+      for (const name of Object.keys(OPTIONAL_TASK_COLUMNS)) {
+        if (!absentColumns.includes(name)) optionalColumnSupported[name] = true
+      }
+    }
 
-    markBoot('タスク読込', nowMs() - started, `${taskRows.length}行`)
+    // 起動の内訳は最初の1回だけ。読み直しのたびに足すと、内訳が埋まってしまう。
+    if (!bootLoadMarked) { bootLoadMarked = true; markBoot('タスク読込', nowMs() - started, `${taskRows.length}行`) }
     return {
       absentColumns,
       tasks: taskRows.map(rowToTask),
@@ -467,8 +475,10 @@ export async function upsertTrayRow(item, index = 0) {
 export function subscribeRealtime({ onTaskChange, onTrayChange, onCategoryChange, onProjectRuleChange, onProjectOrderChange, onStatusChange }) {
   if (!isSupabaseEnabled) { onStatusChange?.('disabled'); return () => {} }
 
+  // 口の名前は毎回変える。同じ名前で作り直すと、supabase-js は閉じかけの古い口を
+  // そのまま返す（名前で使い回す）。そこへ繋いでも何も届かず、開き直すまで止まる。
   const channel = supabase
-    .channel('taskspace-sync')
+    .channel(`taskspace-sync-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, (payload) => {
       onTaskChange?.(payload)
     })

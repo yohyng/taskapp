@@ -59,6 +59,7 @@ export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], d
 
 export function subscribeRealtime(handlers) {
   state().handlers = handlers;
+  state().all.push(handlers);
   queueMicrotask(() => handlers.onStatusChange?.('SUBSCRIBED'));
   return () => { if (state().handlers === handlers) state().handlers = null; };
 }
@@ -111,7 +112,7 @@ async function open(page, { local, remote, seed = true } = {}) {
       sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: remote, tray: [] }));
       sessionStorage.setItem("test-task-seeded", "1");
     }
-    window.__taskSync = { reads: 0, writes: [], handlers: null, holdWrites: false, held: [] };
+    window.__taskSync = { reads: 0, writes: [], handlers: null, all: [], holdWrites: false, held: [] };
   }, { STORAGE_KEY, REMOTE_KEY, local, remote, seed });
   await page.goto("/sync-tests/task-fixture.html");
   await page.waitForSelector("[data-daytask]");
@@ -171,6 +172,44 @@ test.describe("タスクの同期：取りこぼしの回収", () => {
 
     await expect(row(page, "b")).toHaveCount(0);
     await expect(row(page, "a")).toBeVisible();
+  });
+});
+
+test.describe("タスクの同期：受け取り口", () => {
+  test("切れた口を作り直しても、古い口から遅れて届く知らせで止まらない", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    // 開発時の StrictMode は口を一度作って捨てるので、数は「今いくつか」からの差で見る
+    const before = await page.evaluate(() => window.__taskSync.all.length);
+
+    // 口が切れたまま、画面に戻った → 作り直す
+    await page.evaluate(() => window.__taskSync.handlers.onStatusChange("CHANNEL_ERROR"));
+    await wake(page);
+    await expect.poll(() => page.evaluate(() => window.__taskSync.all.length)).toBe(before + 1);
+
+    // 古い口から、遅れて「閉じた」が届く
+    await page.evaluate(() => window.__taskSync.all.at(-2).onStatusChange("CLOSED"));
+    // 古い口に届いたもの（あってはならないが）は当てない
+    await page.evaluate((a) => window.__taskSync.all.at(-2).onTaskChange({ eventType: "UPDATE", new: { ...a, title: "古い口" } }), a);
+    await page.waitForTimeout(200);
+    await expect(row(page, "a")).toContainText("前");
+
+    // 新しい口に届いた変更は入る
+    await push(page, { eventType: "UPDATE", new: { ...a, title: "新しい口で届いた" } });
+    await expect(row(page, "a")).toContainText("新しい口で届いた");
+    await page.locator('button[title="Settings"]').first().click();
+    await expect(page.getByText("リアルタイム同期中")).toBeVisible();
+  });
+
+  test("繋ぎかけのうちに画面を行き来しても、口を作り直さない", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    const before = await page.evaluate(() => window.__taskSync.all.length);
+    await page.evaluate(() => window.__taskSync.handlers.onStatusChange("connecting"));
+    await wake(page);
+    await wake(page);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__taskSync.all.length)).toBe(before);
   });
 });
 
