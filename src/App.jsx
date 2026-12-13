@@ -28,6 +28,7 @@ import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary
 import { retryDelay } from "./lib/save-retry";
 import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
+import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -3985,6 +3986,22 @@ function App() {
 
 
 
+  // 過去の日付に置いたまま終わっていないものを、今日へまとめて持ってくる。
+  // 今日の列のいちばん下に、古い日付のものから並べる。取り消し（Ctrl+Z）で戻せる。
+  const carryOverCount = useMemo(
+    () => (showSettingsPanel ? tasks.filter((t) => isCarriedOver(t, todayKey)).length : 0),
+    [showSettingsPanel, tasks, todayKey],
+  );
+  function carryOverPastTasks() {
+    const { moved } = carryOverToToday(snapshot().tasks, todayKey);
+    if (!moved.length) { setToast("今日より前の未完了タスクはありません"); return; }
+    const [, m, d] = todayKey.split("-");
+    const ok = window.confirm(`今日より前の日付で終わっていないタスク ${moved.length}件を、今日（${Number(m)}/${Number(d)}）に移します。\n今日の列のいちばん下に並びます。よろしいですか？`);
+    if (!ok) return;
+    commitTasks((prev) => carryOverToToday(prev, todayKey).rows);
+    setToast(`${moved.length}件を今日に移しました（Ctrl+Z で戻せます）`);
+  }
+
   // この端末のいまの並びを、全端末の並びにする（設計の段 2 の最初の割り当て）。
   // 全部の行にキーを振り直して送る。ほかの端末は、届いたキーの順に並び直る。
   function adoptThisDeviceOrder() {
@@ -4744,6 +4761,18 @@ function App() {
                     <div className="mb-1.5 text-[11px] text-neutral-500">カラム設定</div>
                     <button onClick={() => { setShowColumnsPanel((v) => !v); setShowSettingsPanel(false); }} className="w-full rounded border border-white/10 bg-white/[0.03] px-2 py-1.5 text-left text-xs text-neutral-300 transition hover:bg-white/[0.07]">
                       Columns を編集…
+                    </button>
+                  </div>
+
+                  <div className="mb-3 border-t border-white/10 pt-3">
+                    <div className="mb-1.5 text-[11px] text-neutral-500">今日へ持ってくる</div>
+                    <button
+                      data-carry-over
+                      onClick={carryOverPastTasks}
+                      disabled={carryOverCount === 0}
+                      className="w-full rounded border border-accent-400/30 bg-accent-500/10 px-2 py-1.5 text-left text-xs text-accent-200 transition hover:bg-accent-500/20 disabled:cursor-default disabled:opacity-40"
+                    >
+                      過去の未完了タスクを、今日に移す（{carryOverCount}件）
                     </button>
                   </div>
 
