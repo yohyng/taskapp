@@ -68,7 +68,12 @@ test.describe("7days で行と行のあいだに差し込む", () => {
 
   test("別の日の行の端に落とすと、その日に移って隣に並ぶ", async ({ page, seed }) => {
     const d = todayKey();
-    const next = (() => { const x = new Date(); x.setDate(x.getDate() + 1); return todayKey(x); })();
+    // 週は月曜から日曜まで。日曜に「翌日」を使うと画面に出ていない日になる。
+    const next = (() => {
+      const x = new Date();
+      x.setDate(x.getDate() + (x.getDay() === 0 ? -1 : 1));
+      return todayKey(x);
+    })();
     await seed({
       tasks: [t("a", "きょう", { scheduledDate: d }), t("c", "あした", { scheduledDate: next })],
     });
