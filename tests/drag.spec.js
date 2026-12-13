@@ -12,8 +12,9 @@ test.describe("ドラッグ移動", () => {
     await dragTo(page, await centerOf(block(page, "b-1")), empty);
 
     await expect.poll(async () => (await storedTask(page, "b-1")).scheduledDate).not.toBe("");
-    // 曜日カラムに落とすとプロジェクトから外れてプレーンになる（既存仕様）
-    expect(await storedTask(page, "b-1")).toMatchObject({ project: "", parentId: null });
+    // プロジェクトのタスクは、プロジェクトに紐づいたまま日に置く（日の列では札が付く）。
+    // 以前はプロジェクトから外してプレーンにしていた。
+    expect(await storedTask(page, "b-1")).toMatchObject({ category: "WORK", project: "BETA", parentId: null });
   });
 
   test("複数選択したまま1つを掴むと選択分すべてが動く", async ({ page }) => {

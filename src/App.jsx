@@ -1578,20 +1578,35 @@ function App() {
         return;
       }
       if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
-      // 親の category/project を継承し、子として紐付け。scheduledDate はクリア（親配下に表示）
-      upsertTask({ id: src.id, parentId: dst.id, category: target.category, project: target.project, scheduledDate: "", today: false, thisWeek: false, ...OUT_OF_PAGE });
+      // 子として紐付け。scheduledDate はクリア（親配下に表示）。
+      // プロジェクトのタスクなら、自分のプロジェクトを保つ（札で分かるように）。無ければ親のを継ぐ。
+      const ownProject = !!(dragged.category && dragged.project);
+      upsertTask({
+        id: src.id, parentId: dst.id,
+        category: ownProject ? dragged.category : target.category,
+        project: ownProject ? dragged.project : target.project,
+        scheduledDate: "", today: false, thisWeek: false, ...OUT_OF_PAGE,
+      });
       setToast(`親子化：「${target.title}」の子タスクにしました`);
       return;
     }
 
     // Task → 7-day column
     // scheduledDate を唯一の源として配置。legacy フラグ(today/thisWeek)はクリア。
-    // 曜日カラムにドロップ → プロジェクトから外してプレーンタスクとして配置。
+    // プロジェクトのタスクは、プロジェクトに紐づいたまま日に置く（日の列では名前の後ろに
+    // プロジェクトの札が付く）。以前はプロジェクトから外していたので、どの案件のものか分からなくなった。
     if (src.type === "task" && dst.type === "day-column") {
       const tKey = toDateKey(new Date());
+      const dragged = taskMap.get(src.id);
+      const keepProject = !!(dragged?.category && dragged?.project);
       // 本文から持ってきた場合は、本文の持ち物（ページ・段組み）を外す
-      upsertTask({ id: src.id, scheduledDate: dst.date, today: false, thisWeek: false, parentId: null, category: "", project: "", ...OUT_OF_PAGE });
-      setToast(dst.date === tKey ? "今日に配置しました" : `${dst.label}に配置しました`);
+      upsertTask({
+        id: src.id, scheduledDate: dst.date, today: false, thisWeek: false, parentId: null,
+        ...(keepProject ? {} : { category: "", project: "" }),
+        ...OUT_OF_PAGE,
+      });
+      const where = dst.date === tKey ? "今日" : dst.label;
+      setToast(keepProject ? `${where}に配置しました（${dragged.project} のまま）` : `${where}に配置しました`);
       return;
     }
 
@@ -2756,9 +2771,10 @@ function App() {
         ...moved,
         parentId: target.parentId ?? null,
         scheduledDate: target.parentId ? "" : (target.scheduledDate || ""),
-        category: target.category || "",
-        project: target.project || "",
-        plain: !!target.plain,
+        // プロジェクトのタスクは、自分のプロジェクトを保つ。無ければ相手に揃える。
+        ...(moved.category && moved.project
+          ? {}
+          : { category: target.category || "", project: target.project || "", plain: !!target.plain }),
         today: false,
         thisWeek: false,
         ...OUT_OF_PAGE,
@@ -9482,6 +9498,8 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         )}
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
+          // 名前のすぐ後ろにプロジェクトの札を並べるため、行の中に流す
+          task.project && "inline",
           big ? "text-[18px] leading-[1.25] sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
@@ -9498,13 +9516,20 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
               : <Circle className={big ? "h-6 w-6" : "h-3 w-3"} />}
           </button>
         )}
-        titleExtra={() => showProjectChip && task.project && (
-          <span className={classNames("mt-1 inline-block rounded border px-1.5 py-0.5 leading-none", big ? "text-[12px]" : "text-[9px]", tone.panel, tone.accent)}>
+        // プロジェクトに紐づいたタスクは、名前の後ろにプロジェクトの札を付ける（カテゴリの色）。
+        // プロジェクトの束の中（hideProject）では、見出しと同じなので付けない。
+        titleExtra={() => task.project && !hideProject && (showProjectChip || depth === 0) && (
+          <span
+            data-project-chip={task.project}
+            className={classNames(
+              "ml-1.5 inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
+              big ? "text-[12px]" : "text-[9.5px]",
+              tone.panel,
+              tone.accent,
+            )}
+          >
             {task.project}
           </span>
-        )}
-        meta={() => !showProjectChip && task.project && depth === 0 && !hideProject && (
-          <div className={classNames("mt-0.5 truncate", big ? "text-[12px]" : "text-[9px]", task.category ? tone.accent : "text-neutral-500")}>{task.project}</div>
         )}
       />
       {!folded && children.map((child, i) => (
