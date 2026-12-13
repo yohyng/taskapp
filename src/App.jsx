@@ -26,6 +26,7 @@ import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
 import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary } from "./lib/boot-timing";
 import { retryDelay } from "./lib/save-retry";
+import { accountInfo } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -1664,6 +1665,9 @@ function App() {
   }
 
   const [syncLog, setSyncLog] = useState([]);
+  // どの口へ、誰として繋いでいるか。端末どうしで違っていれば、
+  // どれだけ同期を直しても合わない。
+  const [account, setAccount] = useState(null);
   // ⚙ を開いたときに読み直す。起動の記録なので、そのつど取れば足りる。
   const bootLines = useMemo(
     () => (showSettingsPanel ? formatBootMarks(bootMarks()).split("\n").filter(Boolean) : []),
@@ -1875,6 +1879,11 @@ function App() {
 
   // Realtime: 他デバイスの変更を即時反映
   useEffect(() => {
+    accountInfo().then((info) => {
+      if (!info?.enabled) return;
+      setAccount(info);
+      addSyncLog(`👤 ${info.email || "（メール不明）"} / 置き場 ${info.ref || "不明"}`);
+    });
     const unsubscribe = subscribeRealtime({
       // 変更のあった「その行だけ」を画面に反映（全件読み直しせずチラつきを防ぐ）
       onTaskChange: (payload) => {
@@ -1949,8 +1958,10 @@ function App() {
           if (Object.keys(remote?.projectOrder || {}).length) setProjectOrder(remote.projectOrder);
         });
       },
-      onStatusChange: (status) => {
+      onStatusChange: (status, err) => {
         setRealtimeStatus(status);
+        // 繋がった・切れたを残す。緑なのに何も来ない、を見分けるため。
+        addSyncLog(`📡 受け取り口: ${status}${err ? ` (${err.message || err})` : ""}`);
       },
     });
     return unsubscribe;
@@ -4550,6 +4561,12 @@ function App() {
                         {realtimeStatus === "SUBSCRIBED" ? "リアルタイム同期中" : realtimeStatus === "disabled" ? "Supabase 未設定" : realtimeStatus === "TIMED_OUT" ? "タイムアウト" : realtimeStatus === "CHANNEL_ERROR" ? "接続エラー" : "接続中…"}
                       </span>
                     </div>
+                    {account && (
+                      <div data-sync-account className="mt-1.5 rounded border border-white/[0.07] bg-black/20 px-1.5 py-1 font-mono text-[10px] leading-5 text-neutral-500">
+                        <div className="truncate">👤 {account.email || "（メール不明）"}</div>
+                        <div className="truncate">🗄 {account.ref || "（置き場不明）"}</div>
+                      </div>
+                    )}
                     <div className="mt-2">
                       <div className="mb-1 flex items-center justify-between">
                         <span className="text-[10px] text-neutral-600">同期ログ（最新5件）</span>

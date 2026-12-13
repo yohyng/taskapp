@@ -330,11 +330,19 @@ export async function saveToSupabase({ tasks, categories, projectRules, projectO
     const labels = ['tasks', 'categories', 'project_rules', 'project_order', 'tray_items']
     const errors = []
     results.forEach((r, i) => { if (r.error) { console.error(`[db] save error (${labels[i]})`, r.error); errors.push(`${labels[i]}: ${r.error.message}`) } })
+    // 消す側の失敗を黙って捨てない。消えていないのに消したつもりでいると、
+    // 毎回の保存で同じ削除を送り続け、相手の端末にも残ったままになる。
     if (deletedTaskIds.length) {
-      for (const part of chunk(deletedTaskIds, UPSERT_CHUNK)) await supabase.from('tasks').delete().in('id', part)
+      for (const part of chunk(deletedTaskIds, UPSERT_CHUNK)) {
+        const { error } = await supabase.from('tasks').delete().in('id', part)
+        if (error) { console.error('[db] delete error (tasks)', error); errors.push(`tasks削除: ${error.message}`); break }
+      }
     }
     if (deletedTrayIds.length) {
-      for (const part of chunk(deletedTrayIds, UPSERT_CHUNK)) await supabase.from('tray_items').delete().in('id', part)
+      for (const part of chunk(deletedTrayIds, UPSERT_CHUNK)) {
+        const { error } = await supabase.from('tray_items').delete().in('id', part)
+        if (error) { console.error('[db] delete error (tray_items)', error); errors.push(`tray_items削除: ${error.message}`); break }
+      }
     }
     return errors.length ? errors.join(' / ') : null
   } catch (err) {
@@ -448,8 +456,9 @@ export function subscribeRealtime({ onTaskChange, onTrayChange, onCategoryChange
     .on('postgres_changes', { event: '*', schema: 'public', table: 'project_order' }, (payload) => {
       onProjectOrderChange?.(payload)
     })
-    .subscribe((status) => {
-      onStatusChange?.(status) // 'SUBSCRIBED' | 'TIMED_OUT' | 'CLOSED' | 'CHANNEL_ERROR'
+    .subscribe((status, err) => {
+      if (err) console.error('[db] realtime subscribe error', err)
+      onStatusChange?.(status, err) // 'SUBSCRIBED' | 'TIMED_OUT' | 'CLOSED' | 'CHANNEL_ERROR'
     })
 
   return () => supabase.removeChannel(channel)
@@ -786,4 +795,20 @@ export async function recoverOutlineOperationResults(operationIds) {
     results.set(item.operation_id, result)
   }
   return { results }
+}
+
+// いま誰として、どこへ繋いでいるか。端末どうしで違っていれば、
+// どれだけ同期を直しても合わない。見れば一目で分かるようにする。
+export async function accountInfo() {
+  if (!isSupabaseEnabled) return { enabled: false }
+  let email = null
+  let userId = null
+  try {
+    const { data } = await supabase.auth.getSession()
+    email = data?.session?.user?.email ?? null
+    userId = data?.session?.user?.id ?? null
+  } catch { /* 取れなくても画面は出す */ }
+  let ref = null
+  try { ref = new URL(supabase.supabaseUrl ?? '').host.split('.')[0] || null } catch { /* URLが読めない形でも画面は出す */ }
+  return { enabled: true, email, userId, ref }
 }
