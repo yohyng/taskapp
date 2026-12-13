@@ -20,6 +20,8 @@ const OPTIONAL_TASK_COLUMNS = {
   col_width: { note: '段組みの列幅（取り分）', type: 'real' },
   code_lang: { note: 'コードブロックの言語', type: 'text' },
   day_date: { note: '日付ブロックが見ている日', type: 'text' },
+  // 並びのキー（分数インデックス）。文字コードの順で比べるので collate "C"。
+  order_key: { note: '並び順（全端末で揃える）', type: 'text collate "C"' },
 }
 
 // 足りないと分かった列だけを足すと、次に別の機能を使ったときにまた出る。
@@ -47,6 +49,11 @@ export function missingOptionalColumn(error) {
 // 無かった列を覚えておく。黙って落とすと、他の端末に伝わっていないことに
 // 気づけないので、アプリ側から知らせられるようにする。
 const missingColumns = new Set()
+// その列が向こうにあるか（無いと分かった列は送らない）。
+export function columnSupported(name) {
+  return optionalColumnSupported[name] === true
+}
+
 export function getMissingOptionalColumns() {
   return [...missingColumns].map((name) => ({ name, note: OPTIONAL_TASK_COLUMNS[name]?.note || '' }))
 }
@@ -77,6 +84,7 @@ function taskToRow(t) {
   if (optionalColumnSupported.col_width) row.col_width = t.colWidth ?? null
   if (optionalColumnSupported.code_lang) row.code_lang = t.codeLang ?? ''
   if (optionalColumnSupported.day_date) row.day_date = t.dayDate ?? ''
+  if (optionalColumnSupported.order_key) row.order_key = t.orderKey ?? null
   return {
     ...row,
     id: t.id,
@@ -133,6 +141,7 @@ export function rowToTask(r) {
     col: r.col_index ?? 0,
     colWidth: r.col_width ?? null,
     codeLang: r.code_lang ?? '',
+    orderKey: r.order_key ?? null,
     dayDate: r.day_date ?? '',
   }
 }
@@ -241,6 +250,7 @@ const OPTIONAL_FIELD_BY_COLUMN = {
   col_width: 'colWidth',
   code_lang: 'codeLang',
   day_date: 'dayDate',
+  order_key: 'orderKey',
 }
 
 // Supabase にまだ無い列を、行の形から見つける。
@@ -257,6 +267,22 @@ export function fieldsForColumns(cols) {
 
 // --- Supabase load (all tables at once) ---
 
+// 1000 行ずつ、尽きるまで読む。並びは一意になるよう最後に id を足す
+// （同じ値が並ぶ列だけで区切ると、境目で行が抜けたり重なったりする）。
+export const READ_PAGE = 1000
+export async function selectAllRows(table, orderBy = ['id'], client = supabase) {
+  const out = []
+  for (let from = 0; ; from += READ_PAGE) {
+    let query = client.from(table).select('*')
+    for (const column of orderBy) query = query.order(column)
+    const { data, error } = await query.range(from, from + READ_PAGE - 1)
+    if (error) return { data: null, error }
+    out.push(...(data || []))
+    if (!data || data.length < READ_PAGE) return { data: out, error: null }
+    if (from > 500000) return { data: out, error: null } // 念のための止め
+  }
+}
+
 export async function loadFromSupabase() {
   if (!isSupabaseEnabled) return null
   const started = nowMs()
@@ -271,11 +297,13 @@ export async function loadFromSupabase() {
       // 並び順を指定しないと、Postgres は更新のたびに違う順で返す。
       // ブロックの並びは配列の順そのものなので、毎回並びが変わってしまう。
       // id で並べれば、少なくとも読むたびに変わることはない。
-      supabase.from('tasks').select('*').order('id'),
+      // 一度に返るのは 1000 行まで。それより先を「無いもの」と思うと、
+      // 向こうで消えたと勘違いして手元から消してしまうので、必ず最後まで読む。
+      selectAllRows('tasks', ['id']),
       supabase.from('categories').select('*').order('sort_order'),
       supabase.from('project_rules').select('*'),
       supabase.from('project_order').select('*'),
-      supabase.from('tray_items').select('*').order('sort_order'),
+      selectAllRows('tray_items', ['sort_order', 'id']),
     ])
 
     if (e1 || e2 || e3 || e4 || e5) {

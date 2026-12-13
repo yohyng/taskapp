@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { optionalColumnsSql, missingOptionalColumn } from './db.js'
+import { optionalColumnsSql, missingOptionalColumn, selectAllRows } from './db.js'
 
 describe('任意列の作り方を知らせる', () => {
   const sql = optionalColumnsSql()
@@ -125,3 +125,51 @@ describe('置き場に足りない列', () => {
       + 'alter table outline_nodes add column if not exists image_width integer;')
   })
 })
+
+describe("全部の行を読む", () => {
+  // 1000 行で区切られる置き場の作り物。order と range だけ見る。
+  function fakeClient(rows, calls = []) {
+    return {
+      from() {
+        const q = {
+          orders: [],
+          select() { return q; },
+          order(column) { q.orders.push(column); return q; },
+          async range(a, b) { calls.push([a, b, [...q.orders]]); return { data: rows.slice(a, b + 1), error: null }; },
+        };
+        return q;
+      },
+    };
+  }
+
+  it("1000 行を超えても最後まで読む", async () => {
+    const rows = Array.from({ length: 2345 }, (_, i) => ({ id: `t${String(i).padStart(5, "0")}` }));
+    const calls = [];
+    const got = await selectAllRows("tasks", ["id"], fakeClient(rows, calls));
+    expect(got.error).toBe(null);
+    expect(got.data).toHaveLength(2345);
+    expect(calls.map(([a]) => a)).toEqual([0, 1000, 2000]);
+  });
+
+  it("ちょうど 1000 行でも、次を確かめてから止まる", async () => {
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ id: `t${i}` }));
+    const calls = [];
+    const got = await selectAllRows("tasks", ["id"], fakeClient(rows, calls));
+    expect(got.data).toHaveLength(1000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("並びは指定した順にかける（同じ値の列のあとに id）", async () => {
+    const calls = [];
+    await selectAllRows("tray_items", ["sort_order", "id"], fakeClient([{ id: "a" }], calls));
+    expect(calls[0][2]).toEqual(["sort_order", "id"]);
+  });
+
+  it("途中で失敗したら、読めたぶんを全部とは言わない", async () => {
+    let n = 0;
+    const client = { from() { const q = { select: () => q, order: () => q, async range() { n += 1; return n === 1 ? { data: Array(1000).fill({ id: "x" }), error: null } : { data: null, error: { message: "落ちた" } }; } }; return q; } };
+    const got = await selectAllRows("tasks", ["id"], client);
+    expect(got.data).toBe(null);
+    expect(got.error.message).toBe("落ちた");
+  });
+});

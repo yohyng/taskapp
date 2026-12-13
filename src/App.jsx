@@ -26,7 +26,9 @@ import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
 import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary } from "./lib/boot-timing";
 import { retryDelay } from "./lib/save-retry";
-import { accountInfo } from "./lib/db";
+import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
+import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
+import { accountInfo, columnSupported } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -184,6 +186,18 @@ const CUSTOM_TYPES_SETTING_KEY = "custom_block_types";
 // 7days の下に置く自由ブロックの持ち主。ページ一覧には出さない。
 const BOARD_PAGE_ID = "board-7days";
 const KEEP_AWAKE_KEY = "taskspace-keep-awake";
+// 「最後に向こうと揃ったときの姿」の指紋（行ごと）。閉じても残す。
+const SYNCED_TASKS_KEY = "taskspace-synced-tasks-v1";
+
+// 並びのキーを使う段に入っているか。向こうに列があり、半分以上の行にキーがあるとき。
+// 入る前に各端末が勝手に振ると、端末ごとの崩れた並びを送り合ってしまう。
+function orderKeysOn(rows) {
+  return columnSupported("order_key") && isKeyedOrder(rows);
+}
+// 向こうから届いた行を当てたあと、キーの順に並べ直す（段に入っているときだけ）。
+function arrangeByKeys(rows) {
+  return orderKeysOn(rows) ? sortByOrderKey(rows) : rows;
+}
 const PANES_KEY = "taskspace-panes-v1";
 const MAX_PANES = 4;
 const QUICK_ADD_HEIGHT_KEY = "taskspace-quick-add-height";
@@ -757,6 +771,8 @@ function normalizeTask(task) {
     codeLang: "",
     // 日付ブロックが見ている日（7days と同じ scheduledDate を指す）
     dayDate: "",
+    // 並びのキー（全端末で揃える並び）。docs/task-sync-design.md の段 2。
+    orderKey: null,
     ...task,
   };
 }
@@ -870,7 +886,7 @@ function adjacentBlockId(fromEl, dir) {
 const MISSING_COLUMNS_KEY = "taskspace-known-missing-columns";
 const ALL_OPTIONAL_COLUMNS = [
   "stock", "stock_view_id", "style", "block_type", "canvas_x", "canvas_y",
-  "page_id", "row_key", "col_index", "col_width", "code_lang", "day_date",
+  "page_id", "row_key", "col_index", "col_width", "code_lang", "day_date", "order_key",
 ];
 function isEmptyField(field, value) {
   // blockType は列が空のとき "task" になって返ってくる。これも「無し」と見る。
@@ -1659,9 +1675,32 @@ function App() {
   const syncedTrayRef = useRef(new Map());
 
   function sig(obj) { return JSON.stringify(obj); }
+  // 「最後に向こうと揃ったときの姿」の指紋。端末に残しておくので、
+  // 閉じたあとでも、送れていない変更と古い写しを見分けられる。
+  const persistSyncedTimer = useRef(null);
+  function persistSyncedSoon() {
+    clearTimeout(persistSyncedTimer.current);
+    persistSyncedTimer.current = setTimeout(() => {
+      try { localStorage.setItem(SYNCED_TASKS_KEY, serializeSynced(syncedTasksRef.current)); } catch { /* 入らなくても、次の保存でまた試す */ }
+    }, 300);
+  }
   function rememberSynced(tasksArr, trayArr) {
-    if (tasksArr) { const m = new Map(); tasksArr.forEach((t) => m.set(t.id, sig(t))); syncedTasksRef.current = m; }
+    if (tasksArr) {
+      const m = new Map();
+      tasksArr.forEach((t) => m.set(t.id, rowHash(t)));
+      syncedTasksRef.current = m;
+      persistSyncedSoon();
+    }
     if (trayArr) { const m = new Map(); trayArr.forEach((i, idx) => m.set(i.id, sig({ ...i, _idx: idx }))); syncedTrayRef.current = m; }
+  }
+  // 送れた行だけ覚え直す。丸ごと置き換えると、送っている最中に
+  // 向こうから届いて当てた行まで「古い姿」で覚えてしまう。
+  function rememberSent(sentTasks, deletedIds = []) {
+    const m = new Map(syncedTasksRef.current);
+    sentTasks.forEach((t) => m.set(t.id, rowHash(t)));
+    deletedIds.forEach((id) => m.delete(id));
+    syncedTasksRef.current = m;
+    persistSyncedSoon();
   }
 
   const [syncLog, setSyncLog] = useState([]);
@@ -1711,7 +1750,7 @@ function App() {
         const deletedTaskIds = [...getTombstoneSet(TOMBSTONE_TASKS_KEY)]
         const deletedTrayIds = [...getTombstoneSet(TOMBSTONE_TRAY_KEY)]
         // 変更/新規の行だけを抽出（他デバイスで削除された未変更行を復活させないため）
-        const changedTasks = tasks.filter((t) => syncedTasksRef.current.get(t.id) !== sig(t));
+        const changedTasks = tasks.filter((t) => isPending(t, syncedTasksRef.current));
         const changedInbox = inboxItems
           .map((i, idx) => ({ item: i, idx }))
           .filter(({ item, idx }) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }))
@@ -1740,7 +1779,8 @@ function App() {
             if (saveFailRef.current) addSyncLog(`✅ 送り直しました（${saveFailRef.current}回目で成功）`);
             saveFailRef.current = 0;
             sentMetaRef.current = metaNow;
-            rememberSynced(tasks, inboxItems);
+            rememberSent(changedTasks, deletedTaskIds);
+            rememberSynced(null, inboxItems);
           }
           // 置き場が無い項目は黙って落としている。気づけないので一度だけ知らせる。
           const missing = getMissingOptionalColumns();
@@ -1766,68 +1806,137 @@ function App() {
     markBoot("脈の最大の空き", pulse.maxGap, `${pulse.ticks}回`);
   }, []);
 
+  // 向こうの内容を手元に当てる。起動のときと、あとからの読み直しで同じ道を通る。
+  //   起動（initial）… 列の有無を確かめ、分類・繰り返しも含めて当てる
+  //   読み直し       … 取りこぼした変更を拾う。送信待ちは巻き戻さない
+  // 端末に「前回揃った姿」の覚えがあれば、どちらも突き合わせで当てる。
+  // 覚えが無い（初めて・キャッシュを消した）ときだけ、向こうを丸ごと採る。
+  function applyRemote(remote, { initial }) {
+    if (remote.tasks === undefined) return;
+    const deletedTasks = getTombstoneSet(TOMBSTONE_TASKS_KEY);
+    const remoteTaskIds = new Set((remote.tasks || []).map((t) => t.id));
+    let hardFields = absentFieldsRef.current;
+    let softFields = [];
+    if (initial) {
+      if (deletedTasks.size) addSyncLog(`🔍 tombstone ${[...deletedTasks].length}件 remote残存:${[...deletedTasks].filter((id) => remoteTaskIds.has(id)).length}件`);
+      pruneTombstones(TOMBSTONE_TASKS_KEY, remoteTaskIds);
+      // 向こうに置き場が無い項目は、手元の値のほうが正しい。
+      // 列を足した直後は、向こうがまだ空のままなので一度だけ手元を優先し、
+      // そのあとの保存で送り直す（保存の useEffect が差分を拾う）。
+      const absent = remote.absentColumns || [];
+      let known = null;
+      try {
+        const raw = localStorage.getItem(MISSING_COLUMNS_KEY);
+        known = raw === null ? null : JSON.parse(raw);
+      } catch { known = null; }
+      // 初めてこの版を動かしたときは、前に何が無かったか分からない。
+      // 列を足す前に書いた行は向こうが空のままなので、空のところだけ
+      // 手元を優先して直す（向こうに値があれば、そちらを採る）。
+      const justAdded = (known ?? ALL_OPTIONAL_COLUMNS).filter((c) => !absent.includes(c));
+      try { localStorage.setItem(MISSING_COLUMNS_KEY, JSON.stringify(absent)); } catch { /* 保存できなくても動く */ }
+      hardFields = fieldsForColumns(absent);
+      absentFieldsRef.current = hardFields;
+      softFields = fieldsForColumns(justAdded);
+      if (absent.length && !missingNoticeRef.current) {
+        missingNoticeRef.current = true;
+        setMissingColumns(getMissingOptionalColumns());
+      }
+      if (known !== null && justAdded.length) addSyncLog(`🩹 ${justAdded.join(", ")} が増えたので、この端末の値を送り直します`);
+    }
+    const mergeRow = (incoming, here) => normalizeTask(
+      hardFields.length || softFields.length ? mergeKeepingLocal(incoming, here, hardFields, softFields) : incoming
+    );
+    const incomingTasks = (remote.tasks || []).map(normalizeTask);
+    const remembered = initial ? parseSynced(localStorage.getItem(SYNCED_TASKS_KEY)) : syncedTasksRef.current;
+
+    if (initial && !remembered) {
+      // 覚えが無い：向こうを丸ごと採る。並びはこの端末の覚えを被せる。
+      const local = snapshot().tasks || [];
+      const mine = new Map(local.map((t) => [t.id, t]));
+      // 並びのキーが向こうにあれば、そちらの順に並べる（キャッシュを消した端末でも崩れない）
+      const incoming = arrangeByKeys(restoreLocalOrder(incomingTasks.filter((t) => !deletedTasks.has(t.id)), local));
+      setTasks(incoming.map((t) => mergeRow(t, mine.get(t.id))));
+      // 「同期済み」には向こうの姿を覚えておく。手元を残したぶんは差分として
+      // 残るので、列ができていれば次の保存で送られる。
+      rememberSynced(incoming, null);
+      return;
+    }
+
+    // 覚えがある：突き合わせる。送信待ちは残し、向こうで消えた行は外す。
+    const got = mergeRemoteRows({
+      local: snapshot().tasks || [],
+      remote: incomingTasks,
+      synced: remembered,
+      tombstones: deletedTasks,
+      mergeRow,
+      full: true,
+    });
+    syncedTasksRef.current = got.synced;
+    persistSyncedSoon();
+    const arranged = arrangeByKeys(got.rows);
+    if (got.added.length || got.updated.length || got.removed.length || arranged !== got.rows) setTasks(arranged);
+    const parts = [];
+    if (got.added.length) parts.push(`追加${got.added.length}`);
+    if (got.updated.length) parts.push(`更新${got.updated.length}`);
+    if (got.removed.length) parts.push(`削除${got.removed.length}`);
+    if (got.kept.length) parts.push(`送信待ち${got.kept.length}は手元を優先`);
+    if (parts.length) addSyncLog(`🔄 ${initial ? "起動時の突き合わせ" : "読み直し"}：${parts.join("・")}`);
+    if (got.heldRemovals.length) addSyncLog(`⚠ 向こうに無い行が${got.heldRemovals.length}件。読み損ないの恐れがあるので、消さずに残しました`);
+  }
+
+  // TRAY の読み直し。並びは向こうの sort_order が持っているので、
+  // 手元に送信待ちが無いときだけ、向こうの形に揃える。
+  function applyRemoteTray(remote, { initial }) {
+    if (remote.inboxItems === undefined) return;
+    const deletedTray = getTombstoneSet(TOMBSTONE_TRAY_KEY);
+    const remoteTrayIds = new Set((remote.inboxItems || []).map((i) => i.id));
+    if (initial) pruneTombstones(TOMBSTONE_TRAY_KEY, remoteTrayIds);
+    if (!initial) {
+      const mine = snapshot().inboxItems || [];
+      const pending = mine.some((item, idx) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }));
+      if (pending) return;
+    }
+    const appliedTray = (remote.inboxItems || []).filter((i) => !deletedTray.has(i.id));
+    setInboxItems(appliedTray);
+    rememberSynced(null, appliedTray);
+  }
+
+  // 読み直し（取りこぼしの回収）。画面に戻ったとき・通信が戻ったとき・
+  // ときどき。起動の読み込みが失敗していたときの、やり直しも兼ねる。
+  const pullingRef = useRef(false);
+  const lastPullRef = useRef(0);
+  async function pullRemote(reason) {
+    if (pullingRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    pullingRef.current = true;
+    try {
+      const initial = !supabaseReadyRef.current;
+      const remote = await loadFromSupabase();
+      lastPullRef.current = Date.now();
+      if (!remote) {
+        addSyncLog(initial ? "⚠ Supabase読込失敗（手元で続けます。つながったら読み直します）" : `⚠ 読み直しできませんでした（${reason}）`);
+        return;
+      }
+      if (initial) addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks || []).length}件 tray:${(remote.inboxItems || []).length}件`);
+      applyRemote(remote, { initial });
+      applyRemoteTray(remote, { initial });
+      if (initial) {
+        if (remote.categories?.length) setCategories(remote.categories);
+        if (Object.keys(remote.projectRules || {}).length) setProjectRules(remote.projectRules);
+        if (Object.keys(remote.projectOrder || {}).length) setProjectOrder(remote.projectOrder);
+        // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
+        supabaseReadyRef.current = true;
+      }
+    } finally {
+      pullingRef.current = false;
+    }
+  }
+  const pullRemoteRef = useRef(pullRemote);
+  pullRemoteRef.current = pullRemote;
+
   // On mount: load from Supabase and override local state
   useEffect(() => {
-    loadFromSupabase().then((remote) => {
-      supabaseReadyRef.current = true;
-      if (!remote) { addSyncLog('⚠ Supabase読込失敗（local使用）'); return; }
-      addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks||[]).length}件 tray:${(remote.inboxItems||[]).length}件`);
-      if (remote.tasks !== undefined) {
-        const deletedTasks = getTombstoneSet(TOMBSTONE_TASKS_KEY)
-        const remoteTaskIds = new Set((remote.tasks || []).map(t => t.id))
-        if (deletedTasks.size) addSyncLog(`🔍 tombstone ${[...deletedTasks].length}件 remote残存:${[...deletedTasks].filter(id => remoteTaskIds.has(id)).length}件`)
-        pruneTombstones(TOMBSTONE_TASKS_KEY, remoteTaskIds)
-        // 向こうに置き場が無い項目は、手元の値のほうが正しい。
-        // 列を足した直後は、向こうがまだ空のままなので一度だけ手元を優先し、
-        // そのあとの保存で送り直す（上の useEffect が差分を拾う）。
-        const absent = remote.absentColumns || [];
-        let known = null;
-        try {
-          const raw = localStorage.getItem(MISSING_COLUMNS_KEY);
-          known = raw === null ? null : JSON.parse(raw);
-        } catch { known = null; }
-        // 初めてこの版を動かしたときは、前に何が無かったか分からない。
-        // 列を足す前に書いた行は向こうが空のままなので、空のところだけ
-        // 手元を優先して直す（向こうに値があれば、そちらを採る）。
-        const justAdded = (known ?? ALL_OPTIONAL_COLUMNS).filter((c) => !absent.includes(c));
-        try { localStorage.setItem(MISSING_COLUMNS_KEY, JSON.stringify(absent)); } catch { /* 保存できなくても動く */ }
-        const hardFields = fieldsForColumns(absent);
-        absentFieldsRef.current = hardFields;
-        const softFields = fieldsForColumns(justAdded);
-        if (absent.length && !missingNoticeRef.current) {
-          missingNoticeRef.current = true;
-          setMissingColumns(getMissingOptionalColumns());
-        }
-        if (justAdded.length) addSyncLog(`🩹 ${justAdded.join(", ")} が増えたので、この端末の値を送り直します`);
-
-        // 読み込みはマウント時に1回だけ走るので、ここの tasks は手元の内容そのもの
-        const mine = new Map((tasks || []).map((t) => [t.id, t]));
-        const incoming = restoreLocalOrder(
-          (remote.tasks || []).filter(t => !deletedTasks.has(t.id)),
-          tasks,
-        );
-        const applied = incoming.map((t) => normalizeTask(
-          hardFields.length || softFields.length
-            ? mergeKeepingLocal(t, mine.get(t.id), hardFields, softFields)
-            : t
-        ));
-        setTasks(applied);
-        // 「同期済み」には向こうの姿を覚えておく。手元を残したぶんは差分として
-        // 残るので、列ができていれば次の保存で送られる。
-        rememberSynced(incoming.map(normalizeTask), null);
-      }
-      if (remote.categories?.length) setCategories(remote.categories);
-      if (Object.keys(remote.projectRules || {}).length) setProjectRules(remote.projectRules);
-      if (Object.keys(remote.projectOrder || {}).length) setProjectOrder(remote.projectOrder);
-      if (remote.inboxItems !== undefined) {
-        const deletedTray = getTombstoneSet(TOMBSTONE_TRAY_KEY)
-        const remoteTrayIds = new Set((remote.inboxItems || []).map(i => i.id))
-        pruneTombstones(TOMBSTONE_TRAY_KEY, remoteTrayIds)
-        const appliedTray = (remote.inboxItems || []).filter(i => !deletedTray.has(i.id));
-        setInboxItems(appliedTray);
-        rememberSynced(null, appliedTray);
-      }
-    });
+    pullRemoteRef.current("起動");
     // Notion DB ID を Supabase から復元（全端末で共有）
     dbLoadSettings().then((settings) => {
       const remoteDbId = settings?.notion_db_id;
@@ -1876,14 +1985,47 @@ function App() {
   }, []);
 
   const [realtimeStatus, setRealtimeStatus] = useState("connecting");
+  const realtimeStatusRef = useRef("connecting");
+  // 受け取り口を繋ぎ直すための番号。上げると口を作り直す。
+  const [realtimeEpoch, setRealtimeEpoch] = useState(0);
 
-  // Realtime: 他デバイスの変更を即時反映
   useEffect(() => {
     accountInfo().then((info) => {
       if (!info?.enabled) return;
       setAccount(info);
       addSyncLog(`👤 ${info.email || "（メール不明）"} / 置き場 ${info.ref || "不明"}`);
     });
+  }, []);
+
+  // 取りこぼしの回収（設計の段 1）。
+  //   画面に戻ったとき・通信が戻ったとき … すぐ読み直す。口が切れていたら繋ぎ直す
+  //   ときどき … 口が生きていれば10分に1回、切れていれば1分に1回
+  // 受け取り口（Realtime）は切れている間の変更を運ばないので、
+  // これが無いとスリープ明けに開き直すまで入ってこない。
+  useEffect(() => {
+    const revive = (reason) => {
+      if (document.visibilityState !== "visible") return;
+      if (realtimeStatusRef.current !== "SUBSCRIBED") setRealtimeEpoch((n) => n + 1);
+      pullRemoteRef.current(reason);
+    };
+    const onVisible = () => revive("画面に戻った");
+    const onOnline = () => revive("通信が戻った");
+    const timer = setInterval(() => {
+      const healthy = realtimeStatusRef.current === "SUBSCRIBED" && supabaseReadyRef.current;
+      const every = healthy ? 10 * 60_000 : 60_000;
+      if (Date.now() - lastPullRef.current >= every) revive("定期");
+    }, 30_000);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
+
+  // Realtime: 他デバイスの変更を即時反映
+  useEffect(() => {
     const unsubscribe = subscribeRealtime({
       // 変更のあった「その行だけ」を画面に反映（全件読み直しせずチラつきを防ぐ）
       onTaskChange: (payload) => {
@@ -1892,25 +2034,35 @@ function App() {
           const id = payload.old?.id;
           if (!id) return;
           addSyncLog('📡 Realtime: タスク削除受信');
-          setTasks((prev) => prev.filter((t) => t.id !== id));
-          syncedTasksRef.current.delete(id);
+          setTasks((prev) => {
+            const got = removeRemoteRow({ local: prev, id, synced: syncedTasksRef.current });
+            syncedTasksRef.current = got.synced;
+            return got.rows;
+          });
+          persistSyncedSoon();
           return;
         }
         const row = payload?.new;
         if (!row) return;
-        if (getTombstoneSet(TOMBSTONE_TASKS_KEY).has(row.id)) return; // 自分が削除済みなら無視
         const fromRemote = normalizeTask(rowToTask(row));
-        addSyncLog('📡 Realtime: タスク更新受信');
+        // 届いた行は、読み直しと同じ規則で当てる。
+        //   送信待ちの行は巻き戻さない（自分の保存の折り返しも、ここで止まる）
+        //   新しい行は、いちばん上ではなく後ろに足す
+        //   置き場が無い項目は向こうが空で来るので、手元を残す（段組みをほどかない）
         setTasks((prev) => {
-          const idx = prev.findIndex((t) => t.id === fromRemote.id);
-          if (idx === -1) return [fromRemote, ...prev];
-          // 置き場が無い項目は向こうが空で来る。段組みをほどかない。
-          const merged = normalizeTask(
-            mergeKeepingLocal(fromRemote, prev[idx], absentFieldsRef.current, [])
-          );
-          const next = [...prev]; next[idx] = merged; return next;
+          const got = mergeRemoteRows({
+            local: prev,
+            remote: [fromRemote],
+            synced: syncedTasksRef.current,
+            tombstones: getTombstoneSet(TOMBSTONE_TASKS_KEY),
+            mergeRow: (incoming, here) => normalizeTask(mergeKeepingLocal(incoming, here, absentFieldsRef.current, [])),
+          });
+          syncedTasksRef.current = got.synced;
+          // 並びのキーが変わった行は、その位置へ動かす
+          return got.added.length || got.updated.length ? arrangeByKeys(got.rows) : prev;
         });
-        syncedTasksRef.current.set(fromRemote.id, sig(fromRemote));
+        persistSyncedSoon();
+        addSyncLog('📡 Realtime: タスク更新受信');
       },
       onTrayChange: (payload) => {
         if (!supabaseReadyRef.current) return;
@@ -1960,13 +2112,14 @@ function App() {
       },
       onStatusChange: (status, err) => {
         setRealtimeStatus(status);
+        realtimeStatusRef.current = status;
         // 繋がった・切れたを残す。緑なのに何も来ない、を見分けるため。
         addSyncLog(`📡 受け取り口: ${status}${err ? ` (${err.message || err})` : ""}`);
       },
     });
     return unsubscribe;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [realtimeEpoch]);
 
   const taskMap = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const categoryMap = useMemo(() => new Map(categories.map((cat) => [cat.key, cat])), [categories]);
@@ -2067,7 +2220,13 @@ function App() {
 
   function commitState(updater) {
     const current = stateRef.current;
-    const next = typeof updater === "function" ? updater(current) : updater;
+    let next = typeof updater === "function" ? updater(current) : updater;
+    // 並びをキーで残す段に入っていれば、手元で動いた行だけキーを付け直す。
+    // 画面はこれまでどおり配列の順。キーはそれを向こうへ残すためのもの。
+    if (next.tasks !== current.tasks && orderKeysOn(next.tasks)) {
+      const fixed = repairOrderKeys(next.tasks);
+      if (fixed.changed.length) next = { ...next, tasks: fixed.rows };
+    }
     if (JSON.stringify(current) === JSON.stringify(next)) return false;
     // 後続の書き込みがこの結果を見られるよう、描画を待たずに進めておく
     stateRef.current = next;
@@ -3791,6 +3950,20 @@ function App() {
 
 
 
+  // この端末のいまの並びを、全端末の並びにする（設計の段 2 の最初の割り当て）。
+  // 全部の行にキーを振り直して送る。ほかの端末は、届いたキーの順に並び直る。
+  function adoptThisDeviceOrder() {
+    const count = snapshot().tasks.length;
+    const ok = window.confirm(
+      `この端末のいまの並び（${count}件）を、すべての端末の並びにします。\n`
+      + "ほかの端末の並びは、この端末に合わせて並び直ります。よろしいですか？"
+    );
+    if (!ok) return;
+    commitTasks((prev) => repairOrderKeys(prev.map((t) => ({ ...t, orderKey: null }))).rows);
+    addSyncLog(`🧭 この端末の並びで、${count}件に並び順を振りました（送っています）`);
+    setToast("この端末の並びを、全端末の並びにしました");
+  }
+
   // 向こうの行が空のままで直らないときの逃げ道。
   // この端末の内容を、全部まとめて送り直す。
   function resendEverything() {
@@ -4560,6 +4733,22 @@ function App() {
                       <span className="text-[11px] text-neutral-400">
                         {realtimeStatus === "SUBSCRIBED" ? "リアルタイム同期中" : realtimeStatus === "disabled" ? "Supabase 未設定" : realtimeStatus === "TIMED_OUT" ? "タイムアウト" : realtimeStatus === "CHANNEL_ERROR" ? "接続エラー" : "接続中…"}
                       </span>
+                    </div>
+                    {/* 並び順（設計の段 2）。最初の1回だけ、いちばん正しい並びの端末で振る。 */}
+                    <div data-order-status className="mt-1.5 rounded border border-white/[0.07] bg-black/20 px-1.5 py-1 text-[10px] leading-5 text-neutral-500">
+                      {!columnSupported("order_key") ? (
+                        <span>並び順の列がまだありません（Supabase に order_key を足すと、全端末で並びが揃います）</span>
+                      ) : isKeyedOrder(tasks) ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>🧭 並び順：全端末で揃えています</span>
+                          <button data-order-adopt onClick={adoptThisDeviceOrder} className="shrink-0 text-neutral-600 underline-offset-2 hover:text-neutral-300 hover:underline">この端末で揃え直す</button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          <span>並び順はまだ端末ごとです。いちばん正しい並びの端末で、1回だけ押してください。</span>
+                          <button data-order-adopt onClick={adoptThisDeviceOrder} className="self-start rounded border border-accent-400/40 bg-accent-500/15 px-2 py-0.5 text-accent-300 transition hover:bg-accent-500/25">この端末の並びを、全端末の並びにする</button>
+                        </div>
+                      )}
                     </div>
                     {account && (
                       <div data-sync-account className="mt-1.5 rounded border border-white/[0.07] bg-black/20 px-1.5 py-1 font-mono text-[10px] leading-5 text-neutral-500">
