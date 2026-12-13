@@ -5200,7 +5200,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
       </div>
 
       <div data-block-area className="min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-4 sm:py-4">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-1">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-0.5">
           {roots.map((task, i) => (
             <DayTask
               key={task.id}
@@ -9080,7 +9080,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         compactGutter
         rowClassName={(b) => classNames(
           big
-            ? "flex items-start gap-3 rounded-lg px-3 py-2.5 text-[15px] transition hover:bg-white/[0.07] outline-none"
+            ? "flex items-start gap-2.5 rounded-lg px-3 py-1.5 text-[15px] transition hover:bg-white/[0.07] outline-none"
             : "flex items-start gap-1 rounded px-1.5 py-1 text-[11px] transition hover:bg-white/[0.07] outline-none",
           b.focusRingClass,
           b.editing ? "cursor-text" : "cursor-grab",
@@ -9094,11 +9094,11 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         )}
         textareaClassName={() => classNames(
           "ts-row-text w-full resize-none overflow-hidden rounded border-b border-white/25 bg-transparent font-medium ts-text outline-none",
-          big ? "text-[18px] leading-snug sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
+          big ? "text-[18px] leading-[1.25] sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
         )}
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
-          big ? "text-[18px] leading-snug sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
+          big ? "text-[18px] leading-[1.25] sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
         )}
