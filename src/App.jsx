@@ -25,6 +25,7 @@ const STALL_PROBE = import.meta.env.MODE === "ink-diag"
 import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
 import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary } from "./lib/boot-timing";
+import { retryDelay } from "./lib/save-retry";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -1675,6 +1676,25 @@ function App() {
 
   // Save to localStorage immediately, Supabase debounced (load完了後のみ)
   const supabaseSaveTimer = useRef(null);
+  // 送れなかった回数。失敗したきり黙ると、書いたものが端末の中だけに残る。
+  // 本人は送れたつもりで次の端末を開くので、そこで気づけない。
+  const saveFailRef = useRef(0);
+  const saveRetryTimer = useRef(null);
+  const [saveTick, setSaveTick] = useState(0);
+  // 画面に戻ったとき・通信が戻ったときは、間を置かずにもう一度試す
+  useEffect(() => {
+    const again = () => {
+      if (!saveFailRef.current) return;
+      if (document.visibilityState !== "visible" && navigator.onLine === false) return;
+      setSaveTick((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("online", again);
+    return () => {
+      document.removeEventListener("visibilitychange", again);
+      window.removeEventListener("online", again);
+    };
+  }, []);
   useEffect(() => {
     const data = { tasks, categories, projectRules, projectOrder, inboxItems };
     saveLocal(data);
@@ -1691,8 +1711,17 @@ function App() {
           .map(({ item, idx }) => ({ ...item, sortOrder: idx }));
         if (deletedTaskIds.length || deletedTrayIds.length) addSyncLog(`💾 保存時削除 task:${deletedTaskIds.length}件 tray:${deletedTrayIds.length}件`)
         saveToSupabase({ ...data, tasks: changedTasks, inboxItems: changedInbox, deletedTaskIds, deletedTrayIds }).then((err) => {
-          if (err) addSyncLog(`❌ 保存エラー: ${err}`);
-          else rememberSynced(tasks, inboxItems);
+          clearTimeout(saveRetryTimer.current);
+          if (err) {
+            saveFailRef.current += 1;
+            const wait = retryDelay(saveFailRef.current);
+            addSyncLog(`❌ 保存エラー（${Math.round(wait / 1000)}秒後にやり直します）: ${err}`);
+            saveRetryTimer.current = setTimeout(() => setSaveTick((n) => n + 1), wait);
+          } else {
+            if (saveFailRef.current) addSyncLog(`✅ 送り直しました（${saveFailRef.current}回目で成功）`);
+            saveFailRef.current = 0;
+            rememberSynced(tasks, inboxItems);
+          }
           // 置き場が無い項目は黙って落としている。気づけないので一度だけ知らせる。
           const missing = getMissingOptionalColumns();
           if (missing.length && !missingNoticeRef.current) {
@@ -1702,7 +1731,7 @@ function App() {
         })
       }, 1500);
     }
-  }, [tasks, categories, projectRules, projectOrder, inboxItems]);
+  }, [tasks, categories, projectRules, projectOrder, inboxItems, saveTick]);
 
   // 描画に入った時刻（この useState の初期化は最初の描画の最中に動く）。
   // 「出しにいく」からここまでが開いていれば、組み立てより手前で待っている。

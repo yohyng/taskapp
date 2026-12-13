@@ -325,18 +325,16 @@ export async function saveToSupabase({ tasks, categories, projectRules, projectO
       supabase.from('categories').upsert(categories.map(categoryToRow), { onConflict: 'id' }),
       supabase.from('project_rules').upsert(projectRulesToRows(projectRules), { onConflict: 'id' }),
       supabase.from('project_order').upsert(orderRows, { onConflict: 'category' }),
-      supabase.from('tray_items').upsert(inboxItems.map(trayToRow), { onConflict: 'id' }),
+      upsertChunked('tray_items', inboxItems.map(trayToRow), 'id'),
     ])
     const labels = ['tasks', 'categories', 'project_rules', 'project_order', 'tray_items']
     const errors = []
     results.forEach((r, i) => { if (r.error) { console.error(`[db] save error (${labels[i]})`, r.error); errors.push(`${labels[i]}: ${r.error.message}`) } })
     if (deletedTaskIds.length) {
-      console.log('[db] deleting tombstoned tasks', deletedTaskIds)
-      await supabase.from('tasks').delete().in('id', deletedTaskIds)
+      for (const part of chunk(deletedTaskIds, UPSERT_CHUNK)) await supabase.from('tasks').delete().in('id', part)
     }
     if (deletedTrayIds.length) {
-      console.log('[db] deleting tombstoned tray items', deletedTrayIds)
-      await supabase.from('tray_items').delete().in('id', deletedTrayIds)
+      for (const part of chunk(deletedTrayIds, UPSERT_CHUNK)) await supabase.from('tray_items').delete().in('id', part)
     }
     return errors.length ? errors.join(' / ') : null
   } catch (err) {
@@ -381,13 +379,37 @@ export async function saveSetting(key, value) {
 }
 
 // 未作成の任意列を1つずつ落としながら upsert を通す
+// まとめて送ると、弱い回線では丸ごと落ちる（Safari の "Load failed" など）。
+// 200件ずつに割って、落ちたところで止める。通ったぶんは向こうに残る。
+const UPSERT_CHUNK = 200
+
 async function upsertTasksTolerantly(rowsOf) {
-  let result = await supabase.from('tasks').upsert(rowsOf(), { onConflict: 'id' })
-  // 足りない列が複数あることもあるので、落とせなくなるまで繰り返す
-  while (disableOptionalColumn(missingOptionalColumn(result.error))) {
-    result = await supabase.from('tasks').upsert(rowsOf(), { onConflict: 'id' })
+  const first = rowsOf()
+  const total = Array.isArray(first) ? first.length : (first ? 1 : 0)
+  if (!total) return { error: null }
+  for (let from = 0; from < total; from += UPSERT_CHUNK) {
+    // 列を落としたあとに作り直せるよう、そのつど元から切り出す
+    const part = () => {
+      const rows = rowsOf()
+      return Array.isArray(rows) ? rows.slice(from, from + UPSERT_CHUNK) : rows
+    }
+    let result = await supabase.from('tasks').upsert(part(), { onConflict: 'id' })
+    // 足りない列が複数あることもあるので、落とせなくなるまで繰り返す
+    while (disableOptionalColumn(missingOptionalColumn(result.error))) {
+      result = await supabase.from('tasks').upsert(part(), { onConflict: 'id' })
+    }
+    if (result.error) return result
   }
-  return result
+  return { error: null }
+}
+
+async function upsertChunked(table, rows, onConflict) {
+  if (!rows?.length) return { error: null }
+  for (const part of chunk(rows, UPSERT_CHUNK)) {
+    const result = await supabase.from(table).upsert(part, { onConflict })
+    if (result.error) return result
+  }
+  return { error: null }
 }
 
 export async function upsertTaskRow(task) {
