@@ -14,6 +14,9 @@ test.describe("起動の内訳", () => {
   });
 
   test("ほかの窓と鍵の状態も見られる", async ({ page }) => {
+    // ほかの窓への問いかけは 400ms 返事を待つ。内訳は ⚙ を開いた時点で読むので、
+    // 返事が出そろってから開く（起動が速いと、開くほうが先になる）。
+    await page.waitForFunction(() => performance.now() > 1000);
     await openSettings(page);
     const box = page.locator("[data-boot-marks]");
     // 1枚しか開いていなければ 0個。開いていれば、その数が出る。
