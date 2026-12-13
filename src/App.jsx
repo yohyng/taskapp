@@ -28,7 +28,7 @@ import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary
 import { retryDelay } from "./lib/save-retry";
 import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
-import { accountInfo, columnSupported } from "./lib/db";
+import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
@@ -1910,6 +1910,11 @@ function App() {
   const lastPullRef = useRef(0);
   async function pullRemote(reason) {
     if (pullingRef.current) return;
+    // 起動の読み込み（まだ読めていない）以外は、前回から20秒はあける。
+    // 画面を行き来するたびに全件（930件）を読むと、置き場にも通信量にも重い。
+    // （試験では待ち時間を変えられるようにしてある）
+    const gap = typeof window !== "undefined" && Number.isFinite(window.__taskspacePullGapMs) ? window.__taskspacePullGapMs : 20_000;
+    if (supabaseReadyRef.current && Date.now() - lastPullRef.current < gap) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     pullingRef.current = true;
     try {
@@ -1924,9 +1929,7 @@ function App() {
       applyRemote(remote, { initial });
       applyRemoteTray(remote, { initial });
       if (initial) {
-        if (remote.categories?.length) setCategories(remote.categories);
-        if (Object.keys(remote.projectRules || {}).length) setProjectRules(remote.projectRules);
-        if (Object.keys(remote.projectOrder || {}).length) setProjectOrder(remote.projectOrder);
+        applyRemoteMeta(remote);
         // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
         supabaseReadyRef.current = true;
       }
@@ -2002,6 +2005,28 @@ function App() {
       addSyncLog(`👤 ${info.email || "（メール不明）"} / 置き場 ${info.ref || "不明"}`);
     });
   }, []);
+
+  // 分類・繰り返し・並び順の読み直しを、まとめて1回にする。
+  const metaReloadTimer = useRef(null);
+  function scheduleMetaReload() {
+    clearTimeout(metaReloadTimer.current);
+    metaReloadTimer.current = setTimeout(() => {
+      loadMetaFromSupabase().then((meta) => {
+        if (!meta) return;
+        applyRemoteMeta(meta);
+      });
+    }, 1500);
+  }
+  // 向こうの分類・繰り返し・並び順を当て、「その形は向こうにある」と覚える。
+  // 覚えないと、当てた直後の保存で同じものを送り返し、その通知でまた読み直す。
+  function applyRemoteMeta(meta) {
+    const shape = (value) => { try { return JSON.stringify(value); } catch { return null; } };
+    const sent = { ...sentMetaRef.current };
+    if (meta.categories?.length) { setCategories(meta.categories); sent.categories = shape(meta.categories); }
+    if (Object.keys(meta.projectRules || {}).length) { setProjectRules(meta.projectRules); sent.projectRules = shape(meta.projectRules); }
+    if (Object.keys(meta.projectOrder || {}).length) { setProjectOrder(meta.projectOrder); sent.projectOrder = shape(meta.projectOrder); }
+    sentMetaRef.current = sent;
+  }
 
   // 取りこぼしの回収（設計の段 1）。
   //   画面に戻ったとき・通信が戻ったとき … すぐ読み直す。口が切れていたら繋ぎ直す
@@ -2101,24 +2126,12 @@ function App() {
           });
         });
       },
-      onCategoryChange: () => {
-        if (!supabaseReadyRef.current) return;
-        loadFromSupabase().then((remote) => {
-          if (remote?.categories?.length) setCategories(remote.categories);
-        });
-      },
-      onProjectRuleChange: () => {
-        if (!supabaseReadyRef.current) return;
-        loadFromSupabase().then((remote) => {
-          if (Object.keys(remote?.projectRules || {}).length) setProjectRules(remote.projectRules);
-        });
-      },
-      onProjectOrderChange: () => {
-        if (!supabaseReadyRef.current) return;
-        loadFromSupabase().then((remote) => {
-          if (Object.keys(remote?.projectOrder || {}).length) setProjectOrder(remote.projectOrder);
-        });
-      },
+      // 分類・繰り返し・並び順は、行ごとに通知が来る。1行ごとに読み直すと、
+      // まとめて書き換わったときに読み直しが行の数だけ走る（端末の数だけ掛け算）。
+      // 少し待ってまとめ、この3つだけを1回読む。
+      onCategoryChange: () => { if (live() && supabaseReadyRef.current) scheduleMetaReload(); },
+      onProjectRuleChange: () => { if (live() && supabaseReadyRef.current) scheduleMetaReload(); },
+      onProjectOrderChange: () => { if (live() && supabaseReadyRef.current) scheduleMetaReload(); },
       onStatusChange: (status, err) => {
         // 作り直したあとの古い口の知らせは捨てる
         if (!live()) return;

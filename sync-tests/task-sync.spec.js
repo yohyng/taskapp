@@ -32,6 +32,11 @@ const writeRemote = (value) => sessionStorage.setItem(REMOTE_KEY, JSON.stringify
 export function loadLocal() { try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch { return null; } }
 export function saveLocal(data) { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
 
+export async function loadMetaFromSupabase() {
+  state().metaReads = (state().metaReads || 0) + 1;
+  return { categories: [], projectRules: {}, projectOrder: {} };
+}
+
 export async function loadFromSupabase() {
   state().reads += 1;
   if (sessionStorage.getItem('test-read-fail') === '1') return null;
@@ -113,6 +118,8 @@ async function open(page, { local, remote, seed = true } = {}) {
       sessionStorage.setItem("test-task-seeded", "1");
     }
     window.__taskSync = { reads: 0, writes: [], handlers: null, all: [], holdWrites: false, held: [] };
+    // 読み直しの間隔（本番は20秒）。試験では待たずに確かめる。
+    window.__taskspacePullGapMs = 0;
   }, { STORAGE_KEY, REMOTE_KEY, local, remote, seed });
   await page.goto("/sync-tests/task-fixture.html");
   await page.waitForSelector("[data-daytask]");
@@ -172,6 +179,32 @@ test.describe("タスクの同期：取りこぼしの回収", () => {
 
     await expect(row(page, "b")).toHaveCount(0);
     await expect(row(page, "a")).toBeVisible();
+  });
+});
+
+test.describe("タスクの同期：置き場に重くしない", () => {
+  test("分類や繰り返しの通知がまとめて来ても、読み直しは1回、タスクは読まない", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    const reads = await page.evaluate(() => window.__taskSync.reads);
+    await page.evaluate(() => {
+      const h = window.__taskSync.handlers;
+      for (let i = 0; i < 30; i += 1) h.onProjectRuleChange({});
+      for (let i = 0; i < 10; i += 1) h.onCategoryChange({});
+      h.onProjectOrderChange({});
+    });
+    await expect.poll(() => page.evaluate(() => window.__taskSync.metaReads || 0), { timeout: 5000 }).toBe(1);
+    expect(await page.evaluate(() => window.__taskSync.reads)).toBe(reads);
+  });
+
+  test("画面を何度も行き来しても、読み直しは間をあける", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    await page.evaluate(() => { window.__taskspacePullGapMs = 20000; });
+    const reads = await page.evaluate(() => window.__taskSync.reads);
+    for (let i = 0; i < 5; i += 1) await wake(page);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__taskSync.reads)).toBe(reads);
   });
 });
 

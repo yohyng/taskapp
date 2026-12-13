@@ -283,6 +283,34 @@ export async function selectAllRows(table, orderBy = ['id'], client = supabase) 
   }
 }
 
+// 分類・繰り返し・並び順だけを読む。Realtime でこの3つが変わったときに使う。
+// 以前は変わるたびに全部（930件のタスクごと）読み直していて、分類の行が
+// N 件書き換わると、端末ごとに N 回、全件を読み直していた。
+export async function loadMetaFromSupabase() {
+  if (!isSupabaseEnabled) return null
+  try {
+    const [
+      { data: catRows, error: e1 },
+      { data: ruleRows, error: e2 },
+      { data: orderRows, error: e3 },
+    ] = await Promise.all([
+      supabase.from('categories').select('*').order('sort_order'),
+      supabase.from('project_rules').select('*'),
+      supabase.from('project_order').select('*'),
+    ])
+    if (e1 || e2 || e3) return null
+    const projectOrder = {}
+    for (const row of orderRows) projectOrder[row.category] = row.projects
+    return {
+      categories: catRows.map(rowToCategory),
+      projectRules: rowsToProjectRules(ruleRows),
+      projectOrder,
+    }
+  } catch {
+    return null
+  }
+}
+
 let bootLoadMarked = false
 export async function loadFromSupabase() {
   if (!isSupabaseEnabled) return null
