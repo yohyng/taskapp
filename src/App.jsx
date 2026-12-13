@@ -29,7 +29,7 @@ import { retryDelay } from "./lib/save-retry";
 import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
-import { pjTagFor, styleWithPjTag, resolvePjTag } from "./lib/pj-tag";
+import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads } from "./lib/pj-tag";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -794,8 +794,9 @@ function useBlockEdit() {
   return React.useContext(BlockEditContext);
 }
 
-// タスクを id で引く表。札（もといた PJ の箱）の名前と色を、見出しの今の姿で出すのに使う。
-const TaskMapContext = React.createContext(null);
+// タスクを id で引く表と、PJ の箱の見出しの表。7days の行の札（どの箱のものか）を、
+// 見出しの今の名前と色で出すのに使う。
+const TaskMapContext = React.createContext({ byId: null, boxHeads: null });
 
 // トグルの開閉。見た目だけの設定なので端末内に持ち、画面をまたいで分け合う。
 // 本文・TRAY・7days・一覧のどこで閉じても、同じ行は同じ状態で出る。
@@ -1301,7 +1302,12 @@ function App() {
 
     if (!patch) return false;
     const idSet = new Set(ids);
-    commitTasks((prev) => prev.map((t) => (idSet.has(t.id) ? { ...t, ...patch } : t)));
+    commitTasks((prev) => prev.map((t) => {
+      if (!idSet.has(t.id)) return t;
+      // 曜日の列へまとめて落としたときも、プロジェクトのタスクはプロジェクトを保つ
+      const keep = dst.type === "day-column" && t.category && t.project ? { category: t.category, project: t.project } : {};
+      return { ...t, ...patch, ...keep };
+    }));
     setToast(`${ids.length}件を${label}に移動しました`);
     return true;
   }
@@ -1574,6 +1580,15 @@ function App() {
       const target = taskMap.get(dst.id);
       const dragged = taskMap.get(src.id);
       if (!target || !dragged) return;
+      // 箱のタスクは、落とした日に出すだけ（箱からは出さない）
+      if (isBoardRoot(dragged)) {
+        const day = dayOfTask(target);
+        if (day) {
+          scheduleInPlace(dragged, day);
+          setToast("その日にも出しました（箱にも残っています）");
+        }
+        return;
+      }
       // 循環防止：対象が自分の子孫なら無視
       if (collectDescendantIds(src.id).includes(dst.id)) return;
       const edge = dayDropEdge();
@@ -1603,6 +1618,11 @@ function App() {
     if (src.type === "task" && dst.type === "day-column") {
       const tKey = toDateKey(new Date());
       const dragged = taskMap.get(src.id);
+      if (isBoardRoot(dragged)) {
+        scheduleInPlace(dragged, dst.date);
+        setToast(`${dst.date === tKey ? "今日" : dst.label}にも出しました（箱にも残っています）`);
+        return;
+      }
       const keepProject = !!(dragged?.category && dragged?.project);
       // 本文から持ってきた場合は、本文の持ち物（ページ・段組み）を外す
       upsertTask({
@@ -2168,6 +2188,8 @@ function App() {
   }, [realtimeEpoch]);
 
   const taskMap = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+  const boxHeads = useMemo(() => computeBoxHeads(tasks), [tasks]);
+  const taskIndex = useMemo(() => ({ byId: taskMap, boxHeads }), [taskMap, boxHeads]);
   const categoryMap = useMemo(() => new Map(categories.map((cat) => [cat.key, cat])), [categories]);
 
   function categoryTone(categoryKey) {
@@ -2763,6 +2785,24 @@ function App() {
   // その日の並びは tasks の並び順そのものなので、配列の上で動かす。
   // 置き場所（日・親・プロジェクト）は相手に揃える。隣に入れたのに
   // 別の日や別の束に残ると、並べ替えたつもりが消えたように見える。
+  // 本文（PJ の箱）のいちばん上の行を日へ持ってきたときは、箱に置いたまま日付だけ付ける。
+  // 箱と 7days の両方に同じタスクが出るので、どちらで完了にしても両方が完了になる。
+  // 並び（配列の順）は動かさない。動かすと、箱の中の位置まで変わってしまう。
+  const isBoardRoot = (task) => !!task?.pageId && !task.parentId && task.blockType !== "column";
+  function scheduleInPlace(task, dateKey) {
+    upsertTask({ id: task.id, scheduledDate: dateKey, today: false, thisWeek: false });
+  }
+  // 日の中のタスクから、その日を引く（子なら親をたどる）
+  function dayOfTask(task) {
+    let node = task;
+    const seen = new Set();
+    while (node && !node.scheduledDate && node.parentId && !seen.has(node.id)) {
+      seen.add(node.id);
+      node = taskMap.get(node.parentId);
+    }
+    return node?.scheduledDate || "";
+  }
+
   // PJ の箱（本文の見出しで区切った箱）から出るときに、もといた箱の札を付ける。
   function pjTagPatch(task, rows = snapshot().tasks) {
     if (!task?.pageId) return {};
@@ -4455,7 +4495,7 @@ function App() {
     <SlashContext.Provider value={slashValue}>
     <BlockEditContext.Provider value={blockEditValue}>
     <ToggleFoldContext.Provider value={toggleFoldValue}>
-    <TaskMapContext.Provider value={taskMap}>
+    <TaskMapContext.Provider value={taskIndex}>
     <DndContext sensors={sensors} collisionDetection={taskFirstCollision} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
     {/* 画面の高さに収める。はみ出した分は、下の枠それぞれの中で転がす。 */}
     <div data-app-root className="flex h-[100dvh] flex-col overflow-hidden ts-bg ts-text" style={{ fontFamily: appFontCss }}>
@@ -9435,8 +9475,13 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   const folded = useFolded(task);
   const { markForEdit } = useBlockEdit();
   // 名前の後ろに出す札
-  const taskById = React.useContext(TaskMapContext);
-  const pjTag = resolvePjTag(task.style?.pjTag, taskById);
+  const { byId: taskById, boxHeads } = React.useContext(TaskMapContext);
+  const boxHead = boxHeads?.get(task.id);
+  const boxLabel = String(boxHead?.title || "").trim();
+  // 見出しが無題なら、空の札は出さない
+  const pjTag = boxHead
+    ? (boxLabel ? { label: boxLabel, color: boxHead.style?.color || null } : null)
+    : resolvePjTag(task.style?.pjTag, taskById);
   const showProject = !!task.project && !hideProject && (showProjectChip || depth === 0);
 
   // 本文と同じ操作感にするぶん、ブロックの操作も同じだけ用意する。
@@ -9521,7 +9566,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
           // 名前のすぐ後ろに札を並べるため、行の中に流す
-          (task.project || task.style?.pjTag) && "inline",
+          (task.project || pjTag) && "inline",
           big ? "text-[18px] leading-[1.25] sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",

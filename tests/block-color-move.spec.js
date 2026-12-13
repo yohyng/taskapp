@@ -56,7 +56,7 @@ test.describe("7days と下のブロックを行き来する", () => {
     expect((await storedTask(page, "d")).scheduledDate).toBe("");
   });
 
-  test("下のブロックを曜日に落とすと、7days に戻る", async ({ page, seed }) => {
+  test("下のブロックを曜日に落とすと、箱に残ったまま 7days にも出る", async ({ page, seed }) => {
     await seed({
       tasks: [
         b("x", "ほかの用事", { scheduledDate: todayKey() }),
@@ -69,12 +69,12 @@ test.describe("7days と下のブロックを行き来する", () => {
     const day = page.locator('div[class*="min-h-[420px]"]').first();
     await dragTo(page, await centerOf(grip), await centerOf(day));
 
+    await expect.poll(async () => (await storedTask(page, "p")).scheduledDate).toBeTruthy();
     const moved = await storedTask(page, "p");
-    expect(moved.scheduledDate).toBeTruthy();
-    // 本文の持ち物が残っていると、ブロック側にも出たままになる
-    expect(moved.pageId).toBeFalsy();
-    expect(moved.rowKey).toBeFalsy();
-    expect(moved.col).toBe(0);
+    // 箱の持ち物は残す（箱にも出たまま、同じタスクが曜日にも出る）
+    expect(moved.pageId).toBe(BOARD);
+    expect(moved.rowKey).toBe("r1");
+    expect(moved.col).toBe(1);
   });
 
   test("本文のブロックの上に落とすと、その列に入る", async ({ page, seed }) => {

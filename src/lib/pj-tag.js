@@ -59,3 +59,25 @@ export function resolvePjTag(tag, byId) {
   }
   return tag.label ? { label: tag.label, color: tag.color || null } : null;
 }
+
+// 全部のタスクについて「どの箱の見出しの下にいるか」をまとめて求める（1回なめるだけ）。
+// 7days の行は、箱に入ったままのタスクなら、この表から今の見出しを引いて札にする。
+export function computeBoxHeads(tasks) {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const roots = new Map();
+  const current = new Map();
+  for (const block of tasks) {
+    if (block.archived || block.parentId || !block.pageId || !block.rowKey) continue;
+    const key = `${block.pageId}|${block.rowKey}|${block.col ?? 0}`;
+    if (isHead(block)) { current.set(key, block); continue; }
+    const head = current.get(key);
+    if (head) roots.set(block.id, head);
+  }
+  const result = new Map(roots);
+  for (const task of tasks) {
+    if (!task.parentId || result.has(task.id)) continue;
+    const root = rootOf(task, byId);
+    if (root && roots.has(root.id)) result.set(task.id, roots.get(root.id));
+  }
+  return result;
+}

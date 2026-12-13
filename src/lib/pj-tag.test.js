@@ -71,3 +71,24 @@ describe("札の出し方", () => {
     expect(resolvePjTag(null, new Map())).toBe(null);
   });
 });
+
+import { computeBoxHeads } from "./pj-tag.js";
+
+describe("箱の見出しをまとめて求める", () => {
+  it("1回なめて、どのタスクがどの箱にいるかを返す（子は親の箱）", () => {
+    const rows = [
+      head("h1", "GEA", "#facc15"),
+      block("a", "a"),
+      head("h2", "SCBF2027", "#f472b6"),
+      block("c", "c"),
+      block("kid", "子", { parentId: "c", rowKey: null }),
+      block("other", "別の列", { col: 1 }),
+    ];
+    const heads = computeBoxHeads(rows);
+    expect(heads.get("a").id).toBe("h1");
+    expect(heads.get("c").id).toBe("h2");
+    expect(heads.get("kid").id).toBe("h2");
+    expect(heads.has("other")).toBe(false);
+    expect(heads.has("h1")).toBe(false);
+  });
+});
