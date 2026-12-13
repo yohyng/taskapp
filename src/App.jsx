@@ -4503,9 +4503,6 @@ function App() {
               className="relative flex min-h-9 min-w-9 items-center justify-center rounded-md border border-accent-400/40 bg-accent-500/15 px-2.5 text-accent-300 transition hover:bg-accent-500/25"
             >
               <CalendarDays aria-hidden="true" className="h-3.5 w-3.5" />
-              {todayColumnTasks.some((t) => t.status !== "完了") && (
-                <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent-400" />
-              )}
             </button>
             <button type="button" data-header-sketch aria-label="sketch" title="sketch：手書きのページを開く" onClick={() => { location.href = "/sketch.html"; }}
               className="relative flex min-h-9 min-w-9 items-center justify-center rounded-md border border-accent-400/40 bg-accent-500/15 px-2.5 text-accent-300 transition hover:bg-accent-500/25">
