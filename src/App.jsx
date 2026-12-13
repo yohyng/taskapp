@@ -29,7 +29,7 @@ import { retryDelay } from "./lib/save-retry";
 import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
-import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads } from "./lib/pj-tag";
+import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -1286,7 +1286,7 @@ function App() {
       const target = taskMap.get(dst.id);
       if (!target || ids.includes(dst.id)) return false;
       if (dst.type === "task-in-day") {
-        patch = { scheduledDate: target.scheduledDate || "", today: false, thisWeek: false, parentId: null, category: "", project: "" };
+        patch = { scheduledDate: dayOfTask(target), today: false, thisWeek: false, parentId: null, category: "", project: "" };
         label = "同じ日";
       } else if (dst.type === "task-in-today") {
         patch = { scheduledDate: tKey, today: false, thisWeek: false };
@@ -1302,8 +1302,11 @@ function App() {
 
     if (!patch) return false;
     const idSet = new Set(ids);
+    const toDay = dst.type === "day-column" || dst.type === "task-in-day";
     commitTasks((prev) => prev.map((t) => {
       if (!idSet.has(t.id)) return t;
+      // 箱の中のタスクは、まとめて日へ落としても箱に置いたまま、日付だけ付ける
+      if (toDay && isBoxTask(t)) return { ...t, scheduledDate: patch.scheduledDate, today: false, thisWeek: false };
       // 曜日の列へまとめて落としたときも、プロジェクトのタスクはプロジェクトを保つ
       const keep = dst.type === "day-column" && t.category && t.project ? { category: t.category, project: t.project } : {};
       return { ...t, ...patch, ...keep };
@@ -1580,8 +1583,8 @@ function App() {
       const target = taskMap.get(dst.id);
       const dragged = taskMap.get(src.id);
       if (!target || !dragged) return;
-      // 箱のタスクは、落とした日に出すだけ（箱からは出さない）
-      if (isBoardRoot(dragged)) {
+      // 箱の中のタスク（子も含む）は、落とした日に出すだけ（箱からは出さない）
+      if (isBoxTask(dragged)) {
         const day = dayOfTask(target);
         if (day) {
           scheduleInPlace(dragged, day);
@@ -1618,7 +1621,7 @@ function App() {
     if (src.type === "task" && dst.type === "day-column") {
       const tKey = toDateKey(new Date());
       const dragged = taskMap.get(src.id);
-      if (isBoardRoot(dragged)) {
+      if (isBoxTask(dragged)) {
         scheduleInPlace(dragged, dst.date);
         setToast(`${dst.date === tKey ? "今日" : dst.label}にも出しました（箱にも残っています）`);
         return;
@@ -2785,10 +2788,11 @@ function App() {
   // その日の並びは tasks の並び順そのものなので、配列の上で動かす。
   // 置き場所（日・親・プロジェクト）は相手に揃える。隣に入れたのに
   // 別の日や別の束に残ると、並べ替えたつもりが消えたように見える。
-  // 本文（PJ の箱）のいちばん上の行を日へ持ってきたときは、箱に置いたまま日付だけ付ける。
-  // 箱と 7days の両方に同じタスクが出るので、どちらで完了にしても両方が完了になる。
+  // 本文（PJ の箱）の中の行を日へ持ってきたときは、箱に置いたまま日付だけ付ける。
+  // 箱の中の子の行も同じ（親子もそのまま）。箱と 7days の両方に同じタスクが出るので、
+  // どちらで完了にしても両方が完了になる。
   // 並び（配列の順）は動かさない。動かすと、箱の中の位置まで変わってしまう。
-  const isBoardRoot = (task) => !!task?.pageId && !task.parentId && task.blockType !== "column";
+  const isBoxTask = (task) => isInBox(task, taskMap);
   function scheduleInPlace(task, dateKey) {
     upsertTask({ id: task.id, scheduledDate: dateKey, today: false, thisWeek: false });
   }

@@ -92,3 +92,35 @@ describe("箱の見出しをまとめて求める", () => {
     expect(heads.has("h1")).toBe(false);
   });
 });
+
+import { isInBox } from "./pj-tag.js";
+
+describe("箱の中の行か", () => {
+  const rows = [
+    head("h", "SEPARATION", "#38bdf8"),
+    block("a", "知財周り検討"),
+    block("kid", "須藤さん連絡", { parentId: "a", rowKey: null, pageId: null }),
+    block("under", "見出しの下に字下げ", { parentId: "h", rowKey: null }),
+    block("day", "7days のタスク", { pageId: null, rowKey: null }),
+    block("daykid", "7days の子", { pageId: null, rowKey: null, parentId: "day" }),
+  ];
+  const byId = new Map(rows.map((t) => [t.id, t]));
+
+  it("いちばん上の親が本文にいれば、子も箱の中（子に pageId が無くても）", () => {
+    expect(isInBox(byId.get("a"), byId)).toBe(true);
+    expect(isInBox(byId.get("kid"), byId)).toBe(true);
+    expect(isInBox(byId.get("under"), byId)).toBe(true);
+  });
+
+  it("見出しそのものと、7days のタスクは箱の中ではない", () => {
+    expect(isInBox(byId.get("h"), byId)).toBe(false);
+    expect(isInBox(byId.get("day"), byId)).toBe(false);
+    expect(isInBox(byId.get("daykid"), byId)).toBe(false);
+  });
+
+  it("見出しの下に字下げした行にも、その見出しの札が付く", () => {
+    expect(computeBoxHeads(rows).get("under").id).toBe("h");
+    expect(computeBoxHeads(rows).get("kid").id).toBe("h");
+    expect(boxHeadOf(byId.get("under"), rows).id).toBe("h");
+  });
+});

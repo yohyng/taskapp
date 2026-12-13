@@ -125,5 +125,25 @@ export function rootTasksForDay({ tasks, projectRules, dateKey, date, todayKey }
     });
   }
 
+  // 3) PJ の箱（本文）の中の子で、その日に出したもの。箱に置いたまま、日にも出す。
+  // 親がもうその日に出ていれば、親の下に出るので重ねて出さない。
+  const boxed = tasks.filter((t) => !t.archived && t.parentId && !t.dueDate && t.scheduledDate === dateKey);
+  if (boxed.length) {
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    for (const t of boxed) {
+      let node = t;
+      let shownAbove = false;
+      const walked = new Set();
+      while (node.parentId && !walked.has(node.id)) {
+        walked.add(node.id);
+        const parent = byId.get(node.parentId);
+        if (!parent) break;
+        if (parent.scheduledDate === dateKey && !parent.archived) shownAbove = true;
+        node = parent;
+      }
+      if (node.pageId && !shownAbove && !seen.has(t.id)) { seen.add(t.id); roots.push(t); }
+    }
+  }
+
   return roots;
 }

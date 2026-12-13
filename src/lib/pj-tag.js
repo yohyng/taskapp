@@ -23,9 +23,19 @@ function rootOf(task, byId) {
   return node;
 }
 
+// 箱（本文）の中の行か。いちばん上の親が本文にいれば、子も箱の中。見出しそのものは除く。
+// 箱の中の行は、日へ持っていっても箱に置いたまま、日付だけ付ける。
+export function isInBox(task, byId) {
+  if (!task || task.blockType === "column") return false;
+  const root = rootOf(task, byId || new Map());
+  return !!root?.pageId;
+}
+
 export function boxHeadOf(task, tasks, byId = new Map(tasks.map((t) => [t.id, t]))) {
   const root = rootOf(task, byId);
   if (!root?.pageId || !root.rowKey) return null;
+  // 見出しの下に字下げして書いた行は、その見出しの箱
+  if (isHead(root)) return root.id !== task.id ? root : null;
   let head = null;
   for (const block of tasks) {
     if (block.archived || block.parentId) continue;
@@ -78,6 +88,8 @@ export function computeBoxHeads(tasks) {
     if (!task.parentId || result.has(task.id)) continue;
     const root = rootOf(task, byId);
     if (root && roots.has(root.id)) result.set(task.id, roots.get(root.id));
+    // 見出しの下に字下げして書いた行は、その見出しの箱
+    else if (root && root.pageId && root.rowKey && !root.archived && isHead(root)) result.set(task.id, root);
   }
   return result;
 }

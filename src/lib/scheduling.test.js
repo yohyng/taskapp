@@ -161,6 +161,24 @@ describe("rootTasksForDay", () => {
     expect(tue.map((t) => t.id)).not.toContain("b");
     expect(thu.map((t) => t.id)).toContain("b");
   });
+
+  it("PJ の箱の中の子で日付を付けたものは、箱に置いたままその日にも出る", () => {
+    const rows = [
+      { id: "box", parentId: null, pageId: "board", rowKey: "r", scheduledDate: "" },
+      { id: "kid", parentId: "box", pageId: "board", scheduledDate: TODAY },
+      { id: "kid2", parentId: "box", scheduledDate: "2026-06-18" },
+      // 親がもうその日に出ていれば、親の下に出るので重ねない
+      { id: "box2", parentId: null, pageId: "board", rowKey: "r", scheduledDate: TODAY },
+      { id: "kid3", parentId: "box2", pageId: "board", scheduledDate: TODAY },
+      // 7days の子（本文ではない）は、これまでどおり親の下だけ
+      { id: "day", parentId: null, scheduledDate: "" },
+      { id: "daykid", parentId: "day", scheduledDate: TODAY },
+    ];
+    const got = rootTasksForDay({ tasks: rows, projectRules: {}, dateKey: TODAY, date: new Date(2026, 5, 16), todayKey: TODAY });
+    expect(got.map((t) => t.id).sort()).toEqual(["box2", "kid"]);
+    const thu = rootTasksForDay({ tasks: rows, projectRules: {}, dateKey: "2026-06-18", date: new Date(2026, 5, 18), todayKey: TODAY });
+    expect(thu.map((t) => t.id)).toEqual(["kid2"]);
+  });
 });
 
 // ユーザーのコアモデルを固定するワークフローテスト:

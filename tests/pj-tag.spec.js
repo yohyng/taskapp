@@ -102,3 +102,50 @@ test("日の中で別の日へ動かしても、箱には残る", async ({ page,
   await expect.poll(async () => (await storedTask(page, "c")).scheduledDate).toBe(other);
   expect((await storedTask(page, "c")).pageId).toBe("board-7days");
 });
+
+test("箱の中の子の行も、日へ持ってくると箱に残ったまま日にも出る", async ({ page, seed }) => {
+  await seed({
+    tasks: [
+      boardHead("h", "SEPARATION", "#38bdf8"),
+      boardItem("a", "知財周り検討"),
+      base("k", "内藤さん返信", { pageId: "board-7days", parentId: "a" }),
+    ],
+  });
+  const from = page.locator('[data-board] [data-task-id="k"]').first();
+  await expect(from).toBeVisible();
+  await from.hover();
+  const col = page.locator(`[data-day-col="${todayKey()}"]`).first();
+  const box = await col.boundingBox();
+  await dragTo(page, await centerOf(from), { x: box.x + box.width / 2, y: box.y + box.height - 30 }, 30);
+
+  await expect.poll(async () => (await storedTask(page, "k")).scheduledDate).toBe(todayKey());
+  const stored = await storedTask(page, "k");
+  // 親子も本文もそのまま
+  expect([stored.parentId, stored.pageId]).toEqual(["a", "board-7days"]);
+  await expect(page.locator('[data-board] [data-task-id="k"]').first()).toBeVisible();
+  // 日にも出て、箱の札が付く
+  await expect(dayRow(page, "k").locator('[data-pj-tag="SEPARATION"]')).toBeVisible();
+
+  // 日のほうで完了にすると、箱のほうも完了
+  await dayRow(page, "k").locator('button[aria-label="完了にする"]').click();
+  await expect.poll(async () => (await storedTask(page, "k")).status).toBe("完了");
+});
+
+test("箱の中の子の行を、日の中の行の上に落としても箱からは出ない", async ({ page, seed }) => {
+  await seed({
+    tasks: [
+      base("x", "ほかの用事", { scheduledDate: todayKey() }),
+      boardHead("h", "SEPARATION", "#38bdf8"),
+      boardItem("a", "知財周り検討"),
+      base("k", "内藤さん返信", { pageId: "board-7days", parentId: "a" }),
+    ],
+  });
+  const from = page.locator('[data-board] [data-task-id="k"]').first();
+  await from.hover();
+  await dragTo(page, await centerOf(from), await centerOf(dayRow(page, "x")), 30);
+
+  await expect.poll(async () => (await storedTask(page, "k")).scheduledDate).toBe(todayKey());
+  const stored = await storedTask(page, "k");
+  expect([stored.parentId, stored.pageId]).toEqual(["a", "board-7days"]);
+  expect((await storedTask(page, "x")).parentId).toBeFalsy();
+});
