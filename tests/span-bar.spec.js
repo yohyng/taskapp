@@ -285,3 +285,40 @@ test.describe("終日の帯：締め切りの日付を選ぶ", () => {
     await expect(bar(page)).not.toHaveClass(/opacity-50/);
   });
 });
+
+test.describe("帯の名前の後ろの札", () => {
+  const due = (id, title, over = {}) => ({
+    id, title, category: "", project: "", status: "未着手", blockType: "task",
+    parentId: null, archived: false, plain: true, scheduledDate: weekKey(1), dueDate: weekKey(3),
+    stock: false, stockViewId: null, style: null, pageId: null, rowKey: null, col: 0, colWidth: null, ...over,
+  });
+
+  test("プロジェクトのタスクの帯には、名前の後ろにプロジェクトの札が付く", async ({ page, seed }) => {
+    await seed({ tasks: [due("s1", "リリカラさんNDAつくる", { category: "WORK", project: "BETA", plain: false })] });
+    const chip = bar(page).locator('[data-project-chip="BETA"]');
+    await expect(chip).toBeVisible();
+    // 名前のすぐ後ろ（同じ行で右側）
+    const name = await bar(page).locator("[data-span-label]").boundingBox();
+    const c = await chip.boundingBox();
+    expect(c.x).toBeGreaterThan(name.x);
+    expect(Math.abs((c.y + c.height / 2) - (name.y + name.height / 2))).toBeLessThan(6);
+  });
+
+  test("PJ の箱から持ってきたタスクの帯には、箱の見出しの色の札が付く", async ({ page, seed }) => {
+    await seed({
+      tasks: [
+        due("h", "SEPARATION", { blockType: "column", scheduledDate: "", dueDate: "", pageId: "board-7days", rowKey: "pj", style: { color: "#38bdf8" } }),
+        due("s1", "波島くん結婚式批評文", { style: { pjTag: { headId: "h", label: "SEPARATION", color: "#38bdf8" } } }),
+      ],
+    });
+    const chip = bar(page).locator('[data-pj-tag="SEPARATION"]');
+    await expect(chip).toBeVisible();
+    expect(await chip.evaluate((e) => getComputedStyle(e).color)).toBe("rgb(56, 189, 248)");
+  });
+
+  test("札の無いタスクの帯には、何も付けない", async ({ page, seed }) => {
+    await seed({ tasks: [due("s1", "ふるさと納税")] });
+    await expect(bar(page)).toBeVisible();
+    await expect(bar(page).locator("[data-span-chips]")).toHaveCount(0);
+  });
+});

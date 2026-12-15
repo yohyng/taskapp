@@ -8911,7 +8911,54 @@ const DAY_LABELS = ["🌙月", "🔥火", "🌊水", "🌳木", "🪙金", "🪐
 
 // 日をまたぐ帯。端をつまんで左右に伸ばすと、始まりと締め切りが動く。
 // 列の幅は帯が入っているグリッドから測る（曜日の列と同じ割り付け）。
-function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
+// 名前の後ろに出す「どの箱のものか」の札。箱に入ったままなら箱の見出しの今の姿、
+// 箱から出たものは覚えた札（見出しが残っていれば今の姿）。見出しが無題なら出さない。
+function pjTagOfTask(task, taskIndex) {
+  if (!task) return null;
+  const boxHead = taskIndex?.boxHeads?.get(task.id);
+  if (boxHead) {
+    const label = String(boxHead.title || "").trim();
+    return label ? { label, color: boxHead.style?.color || null } : null;
+  }
+  return resolvePjTag(task.style?.pjTag, taskIndex?.byId);
+}
+
+// 名前のすぐ後ろに並べる札。
+//   もといた PJ の箱の札 … 見出しの色
+//   プロジェクトの札     … カテゴリの色
+function TaskChips({ pjTag, project, tone, big = false, spaced = true }) {
+  const base = classNames(
+    "inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
+    spaced && "ml-1.5",
+    big ? "text-[12px]" : "text-[9.5px]",
+  );
+  return (
+    <>
+      {pjTag && (
+        <span
+          data-pj-tag={pjTag.label}
+          title={`もといた PJ の箱：${pjTag.label}`}
+          className={classNames(base, !pjTag.color && "border-white/20 bg-white/[0.06] text-neutral-300")}
+          style={pjTag.color ? { color: pjTag.color, borderColor: `${pjTag.color}66`, backgroundColor: `${pjTag.color}1f` } : undefined}
+        >
+          {pjTag.label}
+        </span>
+      )}
+      {project && (
+        <span data-project-chip={project} className={classNames(base, tone?.panel, tone?.accent)}>
+          {project}
+        </span>
+      )}
+    </>
+  );
+}
+
+function SpanBar({ bar, span, leftRound, rightRound, tone, chipTone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
+  // 締め切りの帯（タスク）は、日の列の行と同じく名前の後ろに札を出す
+  const taskIndex = React.useContext(TaskMapContext);
+  const barTask = bar.kind === "due" && bar.taskId ? taskIndex?.byId?.get(bar.taskId) : null;
+  const barPjTag = pjTagOfTask(barTask, taskIndex);
+  const barProject = barTask?.project || "";
   const ref = useRef(null);
   const editable = bar.kind === "due" && !!bar.taskId && !!onChange;
   // 名前を押したら、その場で書き換えられる（締め切りの帯だけ。繰り返しの帯はプロジェクトの名前）
@@ -9049,6 +9096,11 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
           className={classNames("truncate", canRename && "cursor-text", bar.isDone && "line-through")}
         >
           {bar.label}
+        </span>
+      )}
+      {!renaming && (barPjTag || barProject) && (
+        <span data-span-chips className="flex shrink-0 items-center gap-1">
+          <TaskChips pjTag={barPjTag} project={barProject} tone={chipTone} spaced={false} />
         </span>
       )}
       {bar.kind === "due" && (
@@ -9231,6 +9283,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
             leftRound={bar.extendsLeft}
             rightRound={bar.extendsRight}
             tone={categoryTone(bar.category).tag}
+            chipTone={categoryTone(bar.category)}
             dayKeys={dayKeys}
             colOffset={0}
             cols={6}
@@ -9384,6 +9437,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
                   leftRound={bar.extendsLeft || bar.sliceExtendsLeft}
                   rightRound={bar.extendsRight || bar.sliceExtendsRight}
                   tone={categoryTone(bar.category).tag}
+                  chipTone={categoryTone(bar.category)}
                   dayKeys={dayKeys}
                   colOffset={groupStart}
                   cols={groupSize}
@@ -9553,13 +9607,8 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   const folded = useFolded(task);
   const { markForEdit } = useBlockEdit();
   // 名前の後ろに出す札
-  const { byId: taskById, boxHeads } = React.useContext(TaskMapContext);
-  const boxHead = boxHeads?.get(task.id);
-  const boxLabel = String(boxHead?.title || "").trim();
-  // 見出しが無題なら、空の札は出さない
-  const pjTag = boxHead
-    ? (boxLabel ? { label: boxLabel, color: boxHead.style?.color || null } : null)
-    : resolvePjTag(task.style?.pjTag, taskById);
+  const taskIndex = React.useContext(TaskMapContext);
+  const pjTag = pjTagOfTask(task, taskIndex);
   const showProject = !!task.project && !hideProject && (showProjectChip || depth === 0);
 
   // 本文と同じ操作感にするぶん、ブロックの操作も同じだけ用意する。
@@ -9665,35 +9714,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         //   もといた PJ の箱の札 … 見出しの色（箱から 7days へ持ってきたもの）
         //   プロジェクトの札     … カテゴリの色（プロジェクトの束の中では見出しと同じなので出さない）
         titleExtra={() => (
-          <>
-            {pjTag && (
-              <span
-                data-pj-tag={pjTag.label}
-                title={`もといた PJ の箱：${pjTag.label}`}
-                className={classNames(
-                  "ml-1.5 inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
-                  big ? "text-[12px]" : "text-[9.5px]",
-                  !pjTag.color && "border-white/20 bg-white/[0.06] text-neutral-300",
-                )}
-                style={pjTag.color ? { color: pjTag.color, borderColor: `${pjTag.color}66`, backgroundColor: `${pjTag.color}1f` } : undefined}
-              >
-                {pjTag.label}
-              </span>
-            )}
-            {showProject && (
-              <span
-                data-project-chip={task.project}
-                className={classNames(
-                  "ml-1.5 inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
-                  big ? "text-[12px]" : "text-[9.5px]",
-                  tone.panel,
-                  tone.accent,
-                )}
-              >
-                {task.project}
-              </span>
-            )}
-          </>
+          <TaskChips pjTag={pjTag} project={showProject ? task.project : ""} tone={tone} big={big} />
         )}
       />
       {!folded && children.map((child, i) => (
