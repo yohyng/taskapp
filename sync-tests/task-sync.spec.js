@@ -396,3 +396,30 @@ test.describe("タスクの同期：並び順（段 2）", () => {
     await expect(page.locator("[data-order-status]")).toContainText("列がまだありません");
   });
 });
+
+test.describe("タスクの同期：取り消し", () => {
+  test("Ctrl+Z は自分の1手だけを戻す。あいだに相手が直した行は巻き戻さず、向こうへ上書きもしない", async ({ page }) => {
+    const a = task("a", "こちらの行");
+    const b = task("b", "相手の行");
+    await open(page, { local: [a, b], remote: [a, b] });
+    await page.waitForTimeout(600);
+
+    // こちらで a を完了にして、向こうへ届くまで待つ
+    await row(page, "a").locator('button[aria-label="完了にする"]').click();
+    await expect.poll(async () => (await remoteTasks(page)).find((t) => t.id === "a").status).toBe("完了");
+
+    // そのあいだに、相手が b を直した
+    const theirs = { ...b, title: "相手が直した" };
+    const remote = await remoteTasks(page);
+    await setRemote(page, remote.map((t) => (t.id === "b" ? theirs : t)));
+    await push(page, { eventType: "UPDATE", new: theirs });
+    await expect(row(page, "b")).toContainText("相手が直した");
+
+    // 取り消すのは、こちらの「完了」だけ
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () => (await remoteTasks(page)).find((t) => t.id === "a").status).toBe("未着手");
+    await expect(row(page, "b")).toContainText("相手が直した");
+    await page.waitForTimeout(500);
+    expect((await remoteTasks(page)).find((t) => t.id === "b").title).toBe("相手が直した");
+  });
+});

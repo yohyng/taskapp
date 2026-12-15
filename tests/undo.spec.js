@@ -1,4 +1,4 @@
-import { test, expect, storedTasks, todayKey } from "./helpers.js";
+import { test, expect, storedTasks, todayKey, dragTo, centerOf } from "./helpers.js";
 
 // Ctrl+Z / Cmd+Z で戻せること。
 const BOARD = "board-7days";
@@ -83,5 +83,76 @@ test.describe("Ctrl+Z で戻せる", () => {
 
     await undo(page);
     await expect.poll(async () => (await byTitle(page, "予定にする")).scheduledDate).toBe("");
+  });
+});
+
+// 書いている最中・ドラッグの直後・空の「追加…」欄でも、Ctrl+Z / Ctrl+Y が効く。
+test.describe("どこにいても Ctrl+Z / Ctrl+Y", () => {
+  const dayRow = (page, id) => page.locator(`[data-day-col="${todayKey()}"] [data-daytask][data-task-id="${id}"]`).first();
+
+  test("行を書いている最中の Ctrl+Z で、打った字が戻り、Ctrl+Y で進む", async ({ page, seed }) => {
+    await seed({ tasks: [t("a", "もとの名前")] });
+    await row(page, "もとの名前").locator("div.cursor-text, div.cursor-pointer").first().click();
+    const box = page.locator("[data-board] textarea[data-block-input]").first();
+    await expect(box).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.type("を足した");
+    // 打ってすぐ（自動保存の前）でも戻る
+    await page.keyboard.press("Control+z");
+    await expect(box).toHaveValue("もとの名前");
+    await expect.poll(async () => (await byTitle(page, "もとの名前"))?.id).toBe("a");
+    // 書いている欄からは抜けない
+    await expect(box).toBeFocused();
+
+    await page.keyboard.press("Control+y");
+    await expect(box).toHaveValue("もとの名前を足した");
+    await expect.poll(async () => (await storedTasks(page)).find((x) => x.id === "a")?.title).toBe("もとの名前を足した");
+  });
+
+  test("箱から日へ持ってきた直後の Ctrl+Z で戻り、Ctrl+Y でまた出る", async ({ page, seed }) => {
+    await seed({
+      tasks: [
+        t("h", "SEPARATION", { blockType: "column", rowKey: "pj", col: 0, style: { color: "#38bdf8" } }),
+        t("k", "内藤さん返信", { rowKey: "pj", col: 0 }),
+      ],
+    });
+    const from = page.locator('[data-board] [data-task-id="k"]').first();
+    await from.hover();
+    const col = page.locator(`[data-day-col="${todayKey()}"]`).first();
+    const b = await col.boundingBox();
+    await dragTo(page, await centerOf(from), { x: b.x + b.width / 2, y: b.y + b.height - 30 }, 30);
+    await expect.poll(async () => (await byTitle(page, "内藤さん返信")).scheduledDate).toBe(todayKey());
+
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () => (await byTitle(page, "内藤さん返信")).scheduledDate).toBe("");
+    await expect(dayRow(page, "k")).toHaveCount(0);
+
+    await page.keyboard.press("Control+y");
+    await expect.poll(async () => (await byTitle(page, "内藤さん返信")).scheduledDate).toBe(todayKey());
+  });
+
+  test("空の「追加…」欄にいるときの Ctrl+Z で、いま足したタスクが消える", async ({ page, seed }) => {
+    await seed({ tasks: [] });
+    const add = page.locator(`[data-day-col="${todayKey()}"] input[data-app-undo]`).first();
+    await add.click();
+    await page.keyboard.type("足したタスク");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await byTitle(page, "足したタスク"))?.scheduledDate).toBe(todayKey());
+    await expect(add).toHaveValue("");
+
+    await add.focus();
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () => await byTitle(page, "足したタスク")).toBeUndefined();
+  });
+
+  test("字が入っている欄の Ctrl+Z は、ふつうの字の取り消しのまま", async ({ page, seed }) => {
+    await seed({ tasks: [t("a", "のこる", { pageId: null, scheduledDate: todayKey() })] });
+    const add = page.locator(`[data-day-col="${todayKey()}"] input[data-app-undo]`).first();
+    await add.click();
+    await page.keyboard.type("書きかけ");
+    await page.keyboard.press("Control+z");
+    // アプリの取り消しは走らない（タスクは消えない）
+    await page.waitForTimeout(200);
+    expect(await byTitle(page, "のこる")).toBeTruthy();
   });
 });

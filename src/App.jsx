@@ -30,6 +30,7 @@ import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, 
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
 import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
+import { shiftState, sameValue } from "./lib/undo-rebase";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -1085,6 +1086,15 @@ function App() {
     toast(msg, options);
   }
   const [history, setHistory] = useState({ past: [], future: [] });
+  // 取り消しの履歴の最新。書き込みの直後に続けて取り消しても（打ちかけの字を
+  // 保存してすぐ Ctrl+Z など）、描画を待たずに正しい1手を戻せるよう、こちらを正とする。
+  const historyRef = useRef(history);
+  function setHistoryNow(next) {
+    historyRef.current = next;
+    setHistory(next);
+  }
+  // 取り消し・やり直しをした回数。編集中の行が、戻った中身を取り込む合図にする。
+  const [historyEpoch, setHistoryEpoch] = useState(0);
   const [showColumnsPanel, setShowColumnsPanel] = useState(false);
   const [showSettingsPanel, setShowSettingsPanel] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
@@ -2301,7 +2311,8 @@ function App() {
     if (JSON.stringify(current) === JSON.stringify(next)) return false;
     // 後続の書き込みがこの結果を見られるよう、描画を待たずに進めておく
     stateRef.current = next;
-    setHistory((prev) => ({ past: [...prev.past.slice(-49), current], future: [] }));
+    // 1手ぶんの前後を覚える。取り消すときは、この前後で動いた行だけを戻す
+    setHistoryNow({ past: [...historyRef.current.past.slice(-49), { before: current, after: next }], future: [] });
     setTasks(next.tasks);
     setCategories(next.categories);
     setProjectRules(next.projectRules || {});
@@ -2342,29 +2353,50 @@ function App() {
     }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 履歴の1手を画面へ当てる。最新の写し（stateRef）も同時に進めて、
+  // 直後の書き込みが戻す前の姿を元にしないようにする。
+  // 写しを丸ごと当てるのではなく、その1手で動いた行だけを戻す（undo-rebase）。
+  // あいだに他の端末から届いた変更は残る。
+  const sameTask = (a, b) => a === b || sameValue(normalizeTask(a), normalizeTask(b));
+  function applyHistoryState(from, to) {
+    let state = shiftState(from, to, snapshot(), { sameTask });
+    if (orderKeysOn(state.tasks)) {
+      const fixed = repairOrderKeys(state.tasks);
+      if (fixed.changed.length) state = { ...state, tasks: fixed.rows };
+    }
+    stateRef.current = state;
+    setTasks(state.tasks);
+    setCategories(state.categories);
+    setProjectRules(state.projectRules || {});
+    setProjectOrder(state.projectOrder || {});
+    setInboxItems(state.inboxItems || []);
+    setHistoryEpoch((n) => n + 1);
+  }
+
   function undo() {
-    if (!history.past.length) return;
-    const previous = history.past[history.past.length - 1];
-    setHistory((prev) => ({ past: prev.past.slice(0, -1), future: [snapshot(), ...prev.future].slice(0, 50) }));
-    setTasks(previous.tasks);
-    setCategories(previous.categories);
-    setProjectRules(previous.projectRules || {});
-    setProjectOrder(previous.projectOrder || {});
-    setInboxItems(previous.inboxItems || []);
+    const h = historyRef.current;
+    if (!h.past.length) return false;
+    const step = h.past[h.past.length - 1];
+    setHistoryNow({ past: h.past.slice(0, -1), future: [step, ...h.future].slice(0, 50) });
+    applyHistoryState(step.after, step.before);
     setToast("Undoしました");
+    return true;
   }
 
   function redo() {
-    if (!history.future.length) return;
-    const next = history.future[0];
-    setHistory((prev) => ({ past: [...prev.past.slice(-49), snapshot()], future: prev.future.slice(1) }));
-    setTasks(next.tasks);
-    setCategories(next.categories);
-    setProjectRules(next.projectRules || {});
-    setProjectOrder(next.projectOrder || {});
-    setInboxItems(next.inboxItems || []);
+    const h = historyRef.current;
+    if (!h.future.length) return false;
+    const step = h.future[0];
+    setHistoryNow({ past: [...h.past.slice(-49), step], future: h.future.slice(1) });
+    applyHistoryState(step.before, step.after);
     setToast("Redoしました");
+    return true;
   }
+  // 行の編集欄など、描画の古い写しから呼ばれても最新の取り消しになるように
+  const undoRef = useRef(undo);
+  const redoRef = useRef(redo);
+  undoRef.current = undo;
+  redoRef.current = redo;
 
   const [quickFind, setQuickFind] = useState(false);
 
@@ -2419,8 +2451,19 @@ function App() {
 
       const isMod = event.metaKey || event.ctrlKey;
       if (!isMod) return;
-      if (inInput) return;
+      // 行の編集欄やアウトラインが自分で受けた Ctrl+Z は、二重に戻さない
+      if (event.defaultPrevented) return;
       const key = event.key.toLowerCase();
+      // 取り消し（Ctrl+Z）・やり直し（Ctrl+Y / Ctrl+Shift+Z）
+      const historyKey = !event.altKey && !event.isComposing
+        && ((key === "z") || (key === "y" && !event.shiftKey));
+      if (inInput) {
+        // 空の「追加…」欄では、戻す字が無いので、操作の取り消しにする。
+        // 字が入っている欄や、ほかの入力欄は、これまでどおり字の取り消し。
+        const el = document.activeElement;
+        const emptyAddBox = el?.hasAttribute?.("data-app-undo") && !el.value;
+        if (!(historyKey && emptyAddBox)) return;
+      }
 
       // Cmd+P: ページと行の早見
       if (key === "p") {
@@ -2446,13 +2489,10 @@ function App() {
         return;
       }
 
-      if (key === "z" && !event.shiftKey) {
+      if (historyKey) {
         event.preventDefault();
-        undo();
-      }
-      if ((key === "z" && event.shiftKey) || key === "y") {
-        event.preventDefault();
-        redo();
+        if (key === "z" && !event.shiftKey) undo();
+        else redo();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
@@ -3544,6 +3584,10 @@ function App() {
     pendingKeepsText: () => pendingKeepTextRef.current,
     pendingCaret: () => pendingCaretRef.current,
     pendingEditId,
+    // 行を書いている最中の Ctrl+Z / Ctrl+Y も、アプリの取り消し・やり直しにする
+    undo: () => undoRef.current(),
+    redo: () => redoRef.current(),
+    historyEpoch,
     // 同じタスクが複数の画面に出ているとき、いま見ている画面の行だけが
     // 編集を受け取る。today を開いているのに、裏の 7days の行が先に
     // 名乗ると、Enter で作った行がどこにも出てこない。
@@ -3555,7 +3599,7 @@ function App() {
       setPendingEditId(null);
       return true;
     },
-  }), [addBlockBelow, pendingEditId, todayFocus]);
+  }), [addBlockBelow, pendingEditId, todayFocus, historyEpoch]);
 
   const handleMarqueeSelect = useCallback((taskIds, trayIds) => {
     setSelectedIds(new Set(taskIds));
@@ -4588,7 +4632,7 @@ function App() {
             </button>
             <button onClick={() => window.location.reload()} title="再読み込み" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07]"><RefreshCw className="h-3.5 w-3.5" /></button>
             <button onClick={undo} disabled={!history.past.length} title="Undo (Ctrl+Z)" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-30"><Undo2 className="h-3.5 w-3.5" /></button>
-            <button onClick={redo} disabled={!history.future.length} title="Redo (Ctrl+Shift+Z)" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-30"><Redo2 className="h-3.5 w-3.5" /></button>
+            <button onClick={redo} disabled={!history.future.length} title="Redo (Ctrl+Y)" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-30"><Redo2 className="h-3.5 w-3.5" /></button>
             {/* 設定だけ入れ物に包まれているので、包みも伸ばさないと高さが揃わない */}
             <div className="relative flex">
               <button
@@ -5631,6 +5675,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
           <input
             ref={inputRef}
             data-today-add
+            data-app-undo
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") submitDraft(); }}
@@ -6259,7 +6304,7 @@ function useTaskBlock({
   onMoveBlock,    // Alt+Shift+↑↓: 並びを入れ替える
   onDuplicate,    // Cmd+D: ブロックを複製する
 }) {
-  const { addBlockBelow, markForEdit, pendingEditId, claimPendingEdit, pendingKeepsText, pendingCaret } = useBlockEdit();
+  const { addBlockBelow, markForEdit, pendingEditId, claimPendingEdit, pendingKeepsText, pendingCaret, undo, redo, historyEpoch } = useBlockEdit();
   const { selectedIds, toggleTask, selectRange, noteAnchor, selectMany } = useSelection();
   const slashCtx = useSlash();
   const { types } = useBlockTypes();
@@ -6336,6 +6381,14 @@ function useTaskBlock({
     dropRef(el);
     cardRef.current = el;
   };
+
+  // 取り消し・やり直しで中身が戻ったら、書いている最中の行もその中身にする。
+  // そのままだと、打ちかけの字が自動保存で書き戻されて、取り消しが効かない。
+  const [seenEpoch, setSeenEpoch] = useState(historyEpoch);
+  if (seenEpoch !== historyEpoch) {
+    setSeenEpoch(historyEpoch);
+    if (editing) setDraft(task.title);
+  }
 
   // 編集していない間だけ外からの変更（他端末の同期など）を取り込む。
   // これから編集に入るブロック（pendingEditId）も対象外。さもないと
@@ -6498,6 +6551,26 @@ function useTaskBlock({
   function onTextareaKeyDown(e) {
     // メニューが開いている間はそちらの操作を優先する
     if (sq.handleKeyDown(e, draft)) return;
+
+    // Ctrl+Z / Ctrl+Y は、書いている最中でもアプリの取り消し・やり直し（Notion と同じ）。
+    // 打ちかけの字は先に保存して1手にするので、まず直近に打った字が戻る。
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.nativeEvent?.isComposing && undo) {
+      const k = e.key.toLowerCase();
+      const isUndo = k === "z" && !e.shiftKey;
+      const isRedo = (k === "z" && e.shiftKey) || (k === "y" && !e.shiftKey);
+      if (isUndo || isRedo) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isUndo) {
+          const clean = notionMode ? normalizeBlockText(draft) : normalizeTitle(draft);
+          if (clean && clean !== task.title) upsertTask?.({ id: task.id, title: clean });
+          undo();
+        } else {
+          redo();
+        }
+        return;
+      }
+    }
 
     const el = e.currentTarget;
     const atStart = el.selectionStart === 0 && el.selectionEnd === 0;
@@ -6802,6 +6875,7 @@ function AddBlockInput({ value, onChange, onSubmit, placeholder, className, inpu
     <div className="relative min-w-0 flex-1">
       <input
         ref={inputRef}
+        data-app-undo
         value={value}
         onChange={(e) => { onChange(e.target.value); sq.detect(e.target.value, e.target.selectionStart); }}
         onKeyDown={(e) => {
