@@ -178,7 +178,7 @@ body {
    （ここで書いても勝てない）。行間と余白だけこちらで持つ。 */
 @media (pointer: coarse) {
   .ts-row-text { line-height: 1.6; }
-  .ts-block-text { line-height: 1.7; }
+  .ts-block-text { line-height: 1.6; } /* 7days の行と同じ */
   /* 行そのものも少し高くする。詰まっていると指で狙えない。 */
   [data-task-id] {
     padding-top: 3px;

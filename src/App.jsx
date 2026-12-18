@@ -3517,7 +3517,9 @@ function App() {
       // 見出しや自作の種別は大きさを直接持っているので、そこには手を出さない
       // （!important は直接の指定にも勝ってしまい、全部同じ大きさになる）。
       `.ts-row-text:not([style*="font-size"])   { font-size: ${px(12.5, 15)}px !important; }`,
-      `.ts-block-text:not([style*="font-size"]) { font-size: ${px(14, 16)}px !important; }`,
+      // 本文（PJ の箱）も 7days の行と同じ大きさ。指で触る機械だけは 16px を下回らせない
+      // （iPhone は 16px 未満の欄に入ると、勝手に画面を拡大する）。
+      `.ts-block-text:not([style*="font-size"]) { font-size: ${px(12.5, 16)}px !important; }`,
     ].join('\n');
   }
 
@@ -7263,18 +7265,21 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
           // 中に入る合図は、字下げの位置に縦線を出す
           b.dropHint === "inside" && "[box-shadow:inset_16px_0_0_-13px_var(--ts-accent)] bg-accent-400/[0.07]",
         )}
-        textareaClassName={() => "ts-block-text w-full resize-none overflow-hidden bg-transparent text-[14px] leading-relaxed ts-text outline-none"}
+        // 字の大きさと行間は 7days の行にそろえる。大きさは「字の大きさ」設定の .ts-block-text が決める。
+        // text-[12.5px] は設定側で !important が付き、見出しの類が持つ大きさまで潰すので使わない
+        // （length: と書くと同じ 12.5px でも別の名前になり、潰されない）。
+        textareaClassName={() => "ts-block-text w-full resize-none overflow-hidden bg-transparent text-[length:12.5px] leading-[1.35] ts-text outline-none"}
         titleClassName={(b) => classNames(
-          "ts-block-text min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed ts-text",
+          "ts-block-text min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[length:12.5px] leading-[1.35] ts-text",
           "cursor-text",
           task.status === "完了" && "line-through opacity-40",
         )}
         leading={() => (
           <button
             onClick={(e) => { e.stopPropagation(); toggleDone(task); }}
-            className={classNames("mt-1 shrink-0 transition", task.status === "完了" ? "text-accent-400" : "text-neutral-600 hover:text-neutral-300")}
+            className={classNames("mt-0.5 shrink-0 transition", task.status === "完了" ? "text-accent-400" : "text-neutral-600 hover:text-neutral-300")}
           >
-            {task.status === "完了" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
+            {task.status === "完了" ? <CheckCircle2 className="h-3 w-3" /> : <Circle className="h-3 w-3" />}
           </button>
         )}
       />
@@ -7810,7 +7815,8 @@ function BlockGutter({ block, compact, task, onDuplicate }) {
   const { types } = useBlockTypes();
   // 種別が持っている既定の大きさ・太さ。ブロックごとの指定が無いときの土台。
   const cfgOfType = types[blockTypeOf(task, types)] || {};
-  const cfgSize = cfgOfType.size ?? 14;
+  // 大きさを持たない種別（タスク・テキスト・トグルなど）は、本文の既定＝7days の行と同じ 12.5px
+  const cfgSize = cfgOfType.size ?? 12.5;
   const cfgWeight = cfgOfType.weight ?? 400;
   const [menu, setMenu] = useState(false);
   const grabbed = useRef(false);
