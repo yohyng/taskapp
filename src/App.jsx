@@ -9859,7 +9859,7 @@ function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = fals
   }
 
   const headColor = isToday
-    ? "text-accent-300 border-accent-400/50"
+    ? "text-accent-300 border-accent-400"
     : isSun ? "text-rose-300 border-white/10"
     : isSat ? "text-sky-300 border-white/10"
     : "text-neutral-300 border-white/10";
@@ -9882,7 +9882,10 @@ function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = fals
         data-daycol-head
         data-day-head={dateKey}
         className={classNames(
-          "mb-1 flex items-baseline gap-1.5 rounded-t border-b px-1 pb-1 transition",
+          "mb-1 flex items-baseline gap-1.5 rounded-t px-1 transition",
+          // 今日は下線を太くして目立たせる。太くしたぶん下の余白を詰めて、
+          // ほかの日と行の高さをそろえる（1px+4px = 3px+2px）。
+          isToday ? "border-b-[3px] pb-0.5" : "border-b pb-1",
           headColor,
           headOver && "bg-accent-400/20 ring-1 ring-accent-300/50",
         )}
@@ -9890,7 +9893,7 @@ function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = fals
         <span className="text-sm font-bold">{label}</span>
         <span className="text-[10px] opacity-60">{date.getMonth() + 1}/{date.getDate()}</span>
         {headOver && <span className="ml-auto text-[9px] text-accent-100">終日にする</span>}
-        {!headOver && isToday && <span className="ml-auto text-[9px] opacity-80">TODAY</span>}
+        {!headOver && isToday && <span className="ml-auto text-[9px] font-bold tracking-wide">TODAY</span>}
       </div>
 
       {/* タスク一覧 */}
