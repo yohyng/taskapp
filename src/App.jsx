@@ -31,6 +31,7 @@ import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
 import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
 import { shiftState, sameValue } from "./lib/undo-rebase";
+import { outdentBlocks } from "./lib/outdent";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -4248,6 +4249,8 @@ function App() {
         onReorder={swapTaskOrder}
         onPlacePj={placePjColumn}
         onMergeBlocks={mergeBlockInto}
+        // Shift+Tab: 1段だけ戻し、もとの親のすぐ後ろ（＝同じ PJ の箱）に置く
+        onOutdentBlocks={(ids, patches) => commitTasks((prev) => outdentBlocks(prev, ids, patches))}
         dayDeps={dayDeps}
         placeholder="ここは自由。クリックして書き始める。/ でコマンド、/PJを追加する で PJ の箱。"
         tailClass="mt-1 min-h-[120px] cursor-text pt-2 text-[13px] text-neutral-700"
@@ -7238,13 +7241,15 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
         onMoveBlock={(t, dir, title) => ops.moveBlock(t, dir, siblings, idx, title)}
         onDuplicate={(t, title) => ops.duplicate(t, title)}
         onDuplicateBlock={(t) => ops.duplicate(t)}
-        onTab={(e, { draft }) => {
+        onTab={(e, { draft, keepEditing }) => {
           // 確定と親子変更を1回で書く。別々だと、後の書き込みが確定前の
           // 状態を元にしてタイトルを巻き戻す。
           const title = normalizeBlockText(draft);
-          if (e.shiftKey) upsertTask({ id: task.id, title, parentId: null });
+          if (e.shiftKey) ops.outdent(task, title);
           else if (idx > 0) upsertTask({ id: task.id, title, parentId: siblings[idx - 1].id });
           else upsertTask({ id: task.id, title });
+          // 親が変わると行が作り直されるので、同じ行を書ける状態で開き直す
+          keepEditing?.();
         }}
         rowClassName={(b) => classNames(
           "rounded px-1 py-[3px] transition hover:bg-white/[0.035]",
@@ -7309,7 +7314,7 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
 // pageId で持ち主が決まるだけで、中の操作感は Notion のページと同じ。
 function BlockArea({
   pageId, tasks, upsertTask, removeTask, toggleDone, setSelectedTaskId, childrenOf,
-  addTask, mapTasks, onReorder, onPlacePj, onMergeBlocks, placeholder = "クリックして書き始める。/ でコマンド。",
+  addTask, mapTasks, onReorder, onPlacePj, onMergeBlocks, onOutdentBlocks, placeholder = "クリックして書き始める。/ でコマンド。",
   tailClass = "mt-1 min-h-[40vh] cursor-text pt-2 text-[13px] text-neutral-700",
   // 日付ブロックが 7days と同じ実体を触るのに要るもの
   dayDeps,
@@ -7400,15 +7405,15 @@ function BlockArea({
     indentSelection: (ids, dir) => {
       const set = new Set(ids);
       const here = tasks.filter((t) => t.pageId === pageId && !t.archived);
-      const parentOf = new Map(here.map((t) => [t.id, t.parentId ?? null]));
       const patch = new Map();
+      // 戻すときは、もとの親のすぐ後ろへ動かす（親を外すだけだと、配列の上で
+      // 別の箱の見出しの後ろにいた行が、その箱へ飛んでしまう）
+      if (dir < 0) {
+        onOutdentBlocks?.(ids);
+        return;
+      }
       for (const t of here) {
         if (!set.has(t.id)) continue;
-        if (dir < 0) {
-          const p = parentOf.get(t.id);
-          if (p) patch.set(t.id, parentOf.get(p) ?? null);
-          continue;
-        }
         // 直前の兄弟の子になる。その兄弟も一緒に選ばれているなら、
         // そちらの移動先に揃える（選んだ塊の中で入れ子にならないように）。
         const sibs = here.filter((x) => (x.parentId ?? null) === (t.parentId ?? null));
@@ -7422,6 +7427,14 @@ function BlockArea({
       }
       if (!patch.size) return;
       mapTasks((t) => (patch.has(t.id) ? { ...t, parentId: patch.get(t.id) } : t));
+    },
+    // Shift+Tab: 書きかけの名前と一緒に、1段だけ戻す
+    outdent: (task, title) => {
+      if (!task.parentId) {
+        if (title !== task.title) upsertTask({ id: task.id, title });
+        return;
+      }
+      onOutdentBlocks?.([task.id], new Map([[task.id, { title }]]));
     },
     // 行末 Delete: 次のブロックを引き上げて繋げる（Backspace の逆）
     mergeForward: (task, draft, siblings, idx) => {
@@ -7456,7 +7469,7 @@ function BlockArea({
       if (!target) return;
       onReorder(task.id, target.id, title);
     },
-  }), [addTask, markForEdit, onReorder, onMergeBlocks, upsertTask, mapTasks, tasks, pageId]);
+  }), [addTask, markForEdit, onReorder, onMergeBlocks, onOutdentBlocks, upsertTask, mapTasks, tasks, pageId]);
 
   // 列をまるごと左右に差し替える。col の値を2つの列のあいだで入れ替えるだけ。
   const swapColumns = useCallback((rowKey, a, b) => {
