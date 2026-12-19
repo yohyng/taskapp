@@ -1149,12 +1149,6 @@ function App() {
   const [showMovePanel, setShowMovePanel] = useState(false);
   const [zoom, setZoom] = useState(() => parseFloat(localStorage.getItem("taskspace-zoom") || "1"));
   const [fontSize, setFontSize] = useState(() => parseFloat(localStorage.getItem("taskspace-fontsize") || "1.2"));
-  const [notionToken, setNotionToken] = useState(() => localStorage.getItem("taskspace-notion-token") || "");
-  const [notionDbId, setNotionDbId] = useState(() => localStorage.getItem("taskspace-notion-dbid") || "");
-  const [notionSyncing, setNotionSyncing] = useState(false);
-  const [notionLastSync, setNotionLastSync] = useState(() => localStorage.getItem("taskspace-notion-last-sync") || "");
-  const [notionError, setNotionError] = useState(null);
-  const [notionAutoSync, setNotionAutoSync] = useState(() => localStorage.getItem("taskspace-notion-auto") !== "off");
   const [leftPanelHorizontal, setLeftPanelHorizontal] = useState(() => localStorage.getItem("taskspace-left-horizontal") === "true");
   const [panelOrder, setPanelOrder] = useState(() => {
     try { return JSON.parse(localStorage.getItem("taskspace-panel-order") || "null") || ["7days", "tray", "calendar"]; } catch { return ["7days", "tray", "calendar"]; }
@@ -2046,14 +2040,7 @@ function App() {
   // On mount: load from Supabase and override local state
   useEffect(() => {
     pullRemoteRef.current("起動");
-    // Notion DB ID を Supabase から復元（全端末で共有）
     dbLoadSettings().then((settings) => {
-      const remoteDbId = settings?.notion_db_id;
-      if (remoteDbId && remoteDbId !== notionDbId) {
-        setNotionDbId(remoteDbId);
-        localStorage.setItem("taskspace-notion-dbid", remoteDbId);
-        addSyncLog("🔗 Notion DB ID を同期しました");
-      }
       const remoteTheme = settings?.[APP_THEME_SETTING_KEY];
       const remoteAccent = settings?.[APP_ACCENT_SETTING_KEY];
       if (isAccentColor(remoteAccent)) {
@@ -2090,7 +2077,6 @@ function App() {
         } catch { /* 壊れていたらローカルのまま */ }
       }
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const [realtimeStatus, setRealtimeStatus] = useState("connecting");
@@ -3106,97 +3092,6 @@ function App() {
     ? weeklyTasks
     : weeklyTasks.filter((task) => !task.parentId || !isThisWeekUnscheduled(taskMap.get(task.parentId)));
 
-  async function syncNotion({ silent = false } = {}) {
-    if (!notionToken || !notionDbId) {
-      if (!silent) setToast("Notion Token と DB ID を設定してください");
-      return;
-    }
-    setNotionSyncing(true);
-    setNotionError(null);
-    const cleanDbId = notionDbId.replace(/-/g, "").match(/[0-9a-f]{32}/i)?.[0] || notionDbId.replace(/-/g, "");
-    addSyncLog(`📤 Notion同期開始${silent ? "（自動）" : ""} db=${cleanDbId.slice(0, 8)}…`);
-    try {
-      const res = await fetch("/api/notion-sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: notionToken, dbId: cleanDbId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        const detail = {
-          stage: data.stage || "unknown",
-          status: data.status || res.status,
-          code: data.code || "",
-          message: data.error || "sync failed",
-          hint: data.hint || "",
-        };
-        setNotionError(detail);
-        addSyncLog(`❌ Notion失敗 [${detail.stage}] ${detail.status} ${detail.code}: ${detail.message}`);
-        if (detail.hint) addSyncLog(`💡 ${detail.hint}`);
-        if (!silent) setToast(`Notion同期エラー (${detail.status})`);
-        return;
-      }
-
-      // 一度取り込んだNotionページIDを永続記録してスキップ
-      const seenKey = "taskspace-notion-seen";
-      const seenIds = new Set(JSON.parse(localStorage.getItem(seenKey) || "[]"));
-
-      const existingNotionIds = new Set(
-        tasks.filter((t) => t.notionId).map((t) => t.notionId)
-      );
-      const newPages = data.pages.filter(
-        (p) => !existingNotionIds.has(p.id) && !seenIds.has(p.id)
-      );
-
-      // 新規分のIDを seen に追加して保存
-      data.pages.forEach((p) => seenIds.add(p.id));
-      localStorage.setItem(seenKey, JSON.stringify([...seenIds]));
-
-      if (newPages.length === 0) {
-        addSyncLog(`✅ Notion取得 ${data.count ?? 0}件（新規なし）`);
-        if (!silent) setToast("新しいNotionページはありませんでした");
-      } else {
-        const newTasks = newPages.map((p) => normalizeTask({
-          id: uid(),
-          notionId: p.id,
-          title: `n_${p.title}`,
-          category: "",
-          project: "",
-          plain: true,
-          scheduledDate: "",
-          status: "未着手",
-          parentId: null,
-        }));
-        commitTasks((prev) => [...newTasks, ...prev]);
-        addSyncLog(`✅ Notion取得 ${data.count ?? 0}件 → 新規${newPages.length}件をTRAYへ`);
-        setToast(`${newPages.length}件をTRAYに追加しました`);
-      }
-
-      const now = new Date().toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
-      setNotionLastSync(now);
-      localStorage.setItem("taskspace-notion-last-sync", now);
-    } catch (err) {
-      setNotionError({ stage: "network", status: 0, code: "", message: err.message, hint: "アプリからAPIへの通信に失敗しました" });
-      addSyncLog(`❌ Notion通信エラー: ${err.message}`);
-      if (!silent) setToast(`Notion同期エラー: ${err.message}`);
-    } finally {
-      setNotionSyncing(false);
-    }
-  }
-
-  // 最新の syncNotion を ref に保持（interval のクロージャ陳腐化を防ぐ）
-  const syncNotionRef = useRef(syncNotion);
-  syncNotionRef.current = syncNotion;
-
-  // 自動同期: 起動時に1回 ＋ 5分ごと（トークン/DB設定済み かつ ONのとき）
-  useEffect(() => {
-    if (!notionAutoSync || !notionToken || !notionDbId) return;
-    const run = () => syncNotionRef.current?.({ silent: true });
-    run();
-    const interval = setInterval(run, 5 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, [notionAutoSync, notionToken, notionDbId]);
-
   function exitSelectMode() {
     setSelectMode(false);
     setSelectedIds(new Set());
@@ -3899,9 +3794,9 @@ function App() {
   const usageLines = useMemo(
     () => (showSettingsPanel ? formatUsage(usageCounts({
       tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels,
-      notion: !!(notionToken && notionDbId), drive: hasDrive(),
+      drive: hasDrive(),
     })) : []),
-    [showSettingsPanel, tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels, notionToken, notionDbId],
+    [showSettingsPanel, tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels],
   );
   const [paneLayouts, setPaneLayouts] = useState(() => {
     try { const value = JSON.parse(localStorage.getItem("taskspace-pane-layouts-v1") || "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
@@ -5080,68 +4975,6 @@ function App() {
                   </div>
 
                   <div className="mt-3 border-t border-white/10 pt-3">
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="text-[11px] text-neutral-500">Notion 連携</span>
-                      {notionLastSync && <span className="text-[10px] text-neutral-600">最終: {notionLastSync}</span>}
-                    </div>
-                    <input
-                      type="password"
-                      value={notionToken}
-                      onChange={(e) => { setNotionToken(e.target.value); localStorage.setItem("taskspace-notion-token", e.target.value); }}
-                      placeholder="Integration Token (secret_...)"
-                      className="mb-1.5 w-full rounded border border-white/10 bg-black/25 px-2 py-1.5 text-[11px] outline-none placeholder:text-neutral-600"
-                    />
-                    <input
-                      value={notionDbId}
-                      onChange={(e) => { setNotionDbId(e.target.value); localStorage.setItem("taskspace-notion-dbid", e.target.value); }}
-                      onBlur={(e) => { const v = e.target.value.trim(); if (v) dbSaveSetting("notion_db_id", v).then((err) => addSyncLog(err ? `❌ DB ID保存失敗: ${err.message || err}` : "💾 Notion DB ID を全端末に保存")); }}
-                      placeholder="DB ID (32文字 or URL)"
-                      className="mb-1.5 w-full rounded border border-white/10 bg-black/25 px-2 py-1.5 text-[11px] outline-none placeholder:text-neutral-600"
-                    />
-                    <button
-                      onClick={() => syncNotion()}
-                      disabled={notionSyncing}
-                      className="w-full rounded border border-neutral-400/20 bg-neutral-500/10 px-2 py-1.5 text-xs text-neutral-300 transition hover:bg-neutral-500/20 disabled:opacity-50"
-                    >
-                      {notionSyncing ? "同期中…" : "今すぐTRAYに同期"}
-                    </button>
-
-                    <div className="mt-1.5 flex items-center justify-between gap-2">
-                      <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-neutral-500">
-                        <input
-                          type="checkbox"
-                          checked={notionAutoSync}
-                          onChange={(e) => { setNotionAutoSync(e.target.checked); localStorage.setItem("taskspace-notion-auto", e.target.checked ? "on" : "off"); }}
-                          className="h-3 w-3 accent-neutral-400"
-                        />
-                        自動同期（起動時＋5分ごと）
-                      </label>
-                      <button
-                        onClick={() => { localStorage.removeItem("taskspace-notion-seen"); setToast("取り込み済みIDをリセットしました"); }}
-                        className="text-[10px] text-neutral-600 underline-offset-2 hover:text-neutral-400 hover:underline"
-                        title="一度取り込んだページを再取得できるようにリセット"
-                      >
-                        履歴リセット
-                      </button>
-                    </div>
-
-                    {notionError && (
-                      <div className="mt-2 rounded border border-red-500/30 bg-red-500/10 p-2 text-[10px] leading-relaxed text-red-200">
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-semibold">Notionエラー詳細</span>
-                          <button onClick={() => setNotionError(null)} className="text-red-300/60 hover:text-red-200">×</button>
-                        </div>
-                        <div className="space-y-0.5 text-red-200/90">
-                          <div>段階: <span className="font-mono">{notionError.stage}</span></div>
-                          <div>HTTP: <span className="font-mono">{notionError.status}</span>{notionError.code ? <> / <span className="font-mono">{notionError.code}</span></> : null}</div>
-                          <div className="break-words">内容: {notionError.message}</div>
-                          {notionError.hint && <div className="mt-1 rounded bg-black/20 p-1.5 text-amber-200/90">💡 {notionError.hint}</div>}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-3 border-t border-white/10 pt-3">
                     <button onClick={() => { resetDemo(); setShowSettingsPanel(false); }} className="flex w-full items-center gap-1.5 rounded border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-500 transition hover:bg-white/[0.07]">
                       <RotateCcw className="h-3 w-3" />サンプルデータに戻す
                     </button>
@@ -6139,7 +5972,6 @@ function InboxTray({ label = "TRAY", items, updateInboxItem, removeInboxItem, mo
           <span className="truncate text-sm font-semibold text-neutral-300">{label}</span>
           <span className="rounded-full border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500">{items.length}</span>
         </div>
-        <span className="text-[10px] text-neutral-600">Notion</span>
       </button>
 
       {open && (

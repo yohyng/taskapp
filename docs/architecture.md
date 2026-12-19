@@ -32,7 +32,6 @@ src/
 tests/                Playwright（505件）
 src/lib/*.test.js     vitest（218件）
 docs/gas-image-upload.gs  ドライブ側の Apps Script
-api/notion-sync.js    Notion 取り込み（サーバレス関数）
 ```
 
 `App.jsx` が大きいのは、タスクのドラッグがビューをまたぐため。同じタスクが
@@ -215,7 +214,6 @@ npm test             # Playwright 505件、6〜9分
   `images/<年>/<月>/<日付_時刻_手がかり_しるし>.png` に置き、リンクを行に書く。
   控えは `backups/` に1日1回、30本まで。合言葉（TOKEN）は控えに入れない。
   GAS には Content-Type を付けずに POST する（付けると先に OPTIONS が飛んで答えられない）。
-- **Notion**（`api/notion-sync.js`）… データベースを読んでタスクに流し込む。
 
 ## 9. いま分かっている弱いところ
 

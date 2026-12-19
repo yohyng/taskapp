@@ -19,7 +19,6 @@ export function usageCounts({
   customBlockTypes = [],
   panes = [],
   hiddenPanels = [],
-  notion = false,
   drive = false,
 } = {}) {
   const live = tasks.filter((t) => !t.archived);
@@ -92,7 +91,6 @@ export function usageCounts({
       "自作のブロック種別": customBlockTypes.length,
       "ペイン": panes.map((p) => p.mode).join("+") || "なし",
       "しまっている段": [...hiddenPanels].join(",") || "なし",
-      "Notion 連携": notion ? "設定あり" : "なし",
       "画像の置き場（Drive）": drive ? "設定あり" : "なし",
     },
   };
