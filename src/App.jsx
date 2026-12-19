@@ -32,6 +32,7 @@ import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
 import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
 import { shiftState, sameValue } from "./lib/undo-rebase";
 import { outdentBlocks } from "./lib/outdent";
+import { followUpdates, reloadToLatest } from "./lib/app-update";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -1098,6 +1099,13 @@ function App() {
   const [historyEpoch, setHistoryEpoch] = useState(0);
   const [showColumnsPanel, setShowColumnsPanel] = useState(false);
   const [showSettingsPanel, setShowSettingsPanel] = useState(false);
+  // 新しい版が届いて、読み直せば切り替わる状態。↻ に印を出す。
+  const [updateReady, setUpdateReady] = useState(false);
+  // ↻ を押して、新しい版の取り込みを待っているところ
+  const [reloading, setReloading] = useState(false);
+  // 配信のあと、一度のリロードでは古い版のまま開く。起動直後に新しい版が
+  // 主導権を握ったら読み直す（触ったあとなら、画面を離れたときに）。
+  useEffect(() => followUpdates({ onReady: () => setUpdateReady(true) }), []);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddMode, setQuickAddMode] = useState("note");
   const [quickAddTitle, setQuickAddTitle] = useState("");
@@ -4635,7 +4643,18 @@ function App() {
               <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
               {quickAddSketch.length > 0 && <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent-400" />}
             </button>
-            <button onClick={() => window.location.reload()} title="再読み込み" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07]"><RefreshCw className="h-3.5 w-3.5" /></button>
+            <button
+              type="button"
+              data-app-reload
+              data-update-ready={updateReady ? "" : undefined}
+              disabled={reloading}
+              onClick={() => { setReloading(true); reloadToLatest(); }}
+              title={updateReady ? "再読み込み（新しい版に切り替わります）" : "再読み込み"}
+              className="relative rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07]"
+            >
+              <RefreshCw className={classNames("h-3.5 w-3.5", reloading && "animate-spin")} />
+              {updateReady && <span aria-hidden="true" className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-accent-400" />}
+            </button>
             <button onClick={undo} disabled={!history.past.length} title="Undo (Ctrl+Z)" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-30"><Undo2 className="h-3.5 w-3.5" /></button>
             <button onClick={redo} disabled={!history.future.length} title="Redo (Ctrl+Y)" className="rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-30"><Redo2 className="h-3.5 w-3.5" /></button>
             {/* 設定だけ入れ物に包まれているので、包みも伸ばさないと高さが揃わない */}
