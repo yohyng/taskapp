@@ -15,7 +15,6 @@ export function usageCounts({
   inboxItems = [],
   categories = [],
   projectRules = {},
-  stockViews = [],
   customBlockTypes = [],
   panes = [],
   hiddenPanels = [],
@@ -64,7 +63,6 @@ export function usageCounts({
       "PJ の箱（ボード）": count((t) => rootOf(t)?.pageId === BOARD_PAGE_ID),
       "ページ本文": count((t) => { const p = rootOf(t)?.pageId; return !!p && p !== BOARD_PAGE_ID; }),
       "プロジェクト所属": count((t) => filled(t.project)),
-      "STOCK": count((t) => t.stock),
       "TODAY の印": count((t) => t.today),
       "WEEKLY の印": count((t) => t.thisWeek),
     },
@@ -84,7 +82,6 @@ export function usageCounts({
     settings: {
       "分類": categories.length,
       "繰り返しの決まり": Object.keys(projectRules || {}).length,
-      "STOCK のビュー": stockViews.length,
       "自作のブロック種別": customBlockTypes.length,
       "ペイン": panes.map((p) => p.mode).join("+") || "なし",
       "しまっている段": [...hiddenPanels].join(",") || "なし",

@@ -26,8 +26,7 @@ npm test -- -g "範囲選択"
 |---|---|
 | `selection.spec.js` | クリック選択 / ダブルクリック編集 / マーキー範囲選択 / 色・太さ |
 | `block-input.spec.js` | Enter 2回で下にブロック追加、↑↓移動、Backspace 削除（3ビュー分） |
-| `drag.spec.js` | 曜日カラムへの移動、複数選択の一括移動、STOCK の出し入れ |
-| `focus-stock.spec.js` | フォーカスモード、STOCK ビューの追加・改名・色・削除 |
+| `drag.spec.js` | 曜日カラムへの移動、複数選択の一括移動 |
 | `theme.spec.js` | 配色の切り替えと保存、明るい配色でのコントラスト |
 
 ## 書くときの注意

@@ -1,7 +1,6 @@
 import { test as base, expect } from "@playwright/test";
 
 export const STORAGE_KEY = "notion-like-taskdb-prototype-v4";
-export const STOCK_VIEWS_KEY = "taskspace-stock-views";
 export const THEME_KEY = "taskspace-app-theme";
 
 // 画面に出る曜日カラム。日付に依存しないよう、テストは「今日」を基準に組む。
@@ -67,15 +66,14 @@ export function seedData() {
 export const test = base.extend({
   page: async ({ page }, use) => {
     await page.addInitScript(
-      ([key, data, viewsKey, themeKey]) => {
+      ([key, data, themeKey]) => {
         localStorage.setItem(key, JSON.stringify(data));
-        localStorage.removeItem(viewsKey);
         localStorage.removeItem(themeKey);
-        // 既定では STOCK などをしまうが、テストは全部出ている前提で書いてある。
+        // テストは全部の段が出ている前提で書いてある。
         // しまう動きそのものは panels.spec.js で見る。
         localStorage.setItem("taskspace-hidden-panels", "[]");
       },
-      [STORAGE_KEY, seedData(), STOCK_VIEWS_KEY, THEME_KEY]
+      [STORAGE_KEY, seedData(), THEME_KEY]
     );
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -148,7 +146,7 @@ export function panelBlock(page, heading, id) {
     .first();
 }
 
-// パネル（TRAY / STOCK / PJ など）の見出し文字から、その中のタスク行を数える
+// パネル（TRAY など）の見出し文字から、その中のタスク行を数える
 export function countInPanel(page, heading) {
   return page.evaluate((h) => {
     const el = [...document.querySelectorAll("span,button,div")].find(

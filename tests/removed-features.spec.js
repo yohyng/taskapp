@@ -18,6 +18,23 @@ test.describe("外した機能", () => {
     await expect(menuPanel(page).locator("button", { hasText: "キャンバス" })).toHaveCount(0);
   });
 
+  test("STOCK の段も、スラッシュの「STOCK」も出ない", async ({ page }) => {
+    await expect(page.getByText("STOCKビューを追加")).toHaveCount(0);
+    await openSlash(page, "a-solo");
+    await page.keyboard.type("stock");
+    await expect(menuPanel(page).locator("button", { hasText: "STOCK" })).toHaveCount(0);
+  });
+
+  test("STOCK に入れたままだったタスクは、TRAY に出てくる（見えなくならない）", async ({ page, seed }) => {
+    await seed({
+      tasks: [{
+        id: "old-stock", title: "むかし寝かせたやつ", category: "", project: "", status: "未着手",
+        parentId: null, archived: false, plain: true, scheduledDate: "", stock: true, stockViewId: "stock",
+      }],
+    });
+    await expect(page.getByText("むかし寝かせたやつ", { exact: true })).toBeVisible();
+  });
+
   test("タスクの詳細に「固定日」「繰り返し」の欄が出ない", async ({ page }) => {
     await block(page, "a-solo").hover();
     await block(page, "a-solo").locator('button[title="詳細を開く"]').first().click({ force: true });

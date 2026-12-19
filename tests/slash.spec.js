@@ -18,9 +18,9 @@ test.describe("スラッシュコマンド", () => {
     await openSlash(page, "a-solo");
     await expect(menu(page)).toBeVisible();
 
-    await page.keyboard.type("stock");
-    // 名前がぴたり合うものが先頭に来る（「STOCK一覧」より「STOCK」が上）
-    await expect(menuPanel(page).locator("button").first()).toHaveText(/^STOCK日付を外して寝かせる$/);
+    await page.keyboard.type("完了");
+    // 名前がぴたり合うものが先頭に来る
+    await expect(menuPanel(page).locator("button").first()).toHaveText(/^完了完了にする$/);
     await expect(menu(page)).toHaveCount(0);
   });
 
@@ -47,15 +47,6 @@ test.describe("スラッシュコマンド", () => {
 
     await expect.poll(async () => (await storedTask(page, "b-1")).scheduledDate).toBe(todayKey());
     expect((await storedTask(page, "b-1")).title).toBe("ベータ1");
-  });
-
-  test("STOCK: プロジェクトは保ったまま日付が外れる", async ({ page }) => {
-    await openSlash(page, "a-solo");
-    await page.keyboard.type("stock");
-    await page.keyboard.press("Enter");
-
-    await expect.poll(async () => (await storedTask(page, "a-solo")).stock).toBe(true);
-    expect(await storedTask(page, "a-solo")).toMatchObject({ project: "ALPHA", scheduledDate: "" });
   });
 
   test("色: 文字色が付く", async ({ page }) => {

@@ -1,8 +1,7 @@
 import { test, expect, storedTasks, dragTo, centerOf } from "./helpers.js";
 
-// STOCK や TRAY から、ブロック本文へ親子ごと持ってくる。
+// TRAY から、ブロック本文へ親子ごと持ってくる。
 const BOARD = "board-7days";
-const VIEWS = [{ id: "stock", name: "STOCK", color: "#a78bfa" }];
 
 const t = (id, title, over = {}) => ({
   id, title, category: "", project: "", blockType: "task", status: "未着手",
@@ -12,17 +11,15 @@ const t = (id, title, over = {}) => ({
 });
 const board = (page) => page.locator("[data-board]");
 const byTitle = async (page, s) => (await storedTasks(page)).find((x) => x.title === s);
-const withViews = (page) => page.addInitScript(
-  ([v]) => localStorage.setItem("taskspace-stock-views", JSON.stringify(v)), [VIEWS]);
 
-// STOCK に親子で寝ているタスク
+// TRAY に親子で置いてあるタスク
 const PARKED = {
   tasks: [
-    t("p", "親の案件", { stock: true, stockViewId: "stock" }),
-    t("c1", "子その1", { stock: true, stockViewId: "stock", parentId: "p" }),
-    t("c2", "子その2", { stock: true, stockViewId: "stock", parentId: "p" }),
-    t("g", "孫", { stock: true, stockViewId: "stock", parentId: "c1" }),
-    t("q", "もうひとつの案件", { stock: true, stockViewId: "stock" }),
+    t("p", "親の案件"),
+    t("c1", "子その1", { parentId: "p" }),
+    t("c2", "子その2", { parentId: "p" }),
+    t("g", "孫", { parentId: "c1" }),
+    t("q", "もうひとつの案件"),
     t("anchor", "ボードの行", { pageId: BOARD }),
   ],
 };
@@ -36,7 +33,6 @@ const dropOnBoardRow = async (page, fromId) => {
 
 test.describe("ブロック本文へ親子ごと持ってくる", () => {
   test("親を持ってくると、子も孫も一緒に来る", async ({ page, seed }) => {
-    await withViews(page);
     await seed(PARKED);
     await dropOnBoardRow(page, "p");
 
@@ -47,7 +43,6 @@ test.describe("ブロック本文へ親子ごと持ってくる", () => {
   });
 
   test("親子の繋がりが保たれる", async ({ page, seed }) => {
-    await withViews(page);
     await seed(PARKED);
     await dropOnBoardRow(page, "p");
     await expect.poll(async () => (await byTitle(page, "親の案件")).pageId).toBe(BOARD);
@@ -58,21 +53,16 @@ test.describe("ブロック本文へ親子ごと持ってくる", () => {
     expect((await byTitle(page, "孫")).parentId).toBe("c1");
   });
 
-  test("連れてきたものは STOCK から外れる（二重に出ない）", async ({ page, seed }) => {
-    await withViews(page);
+  test("連れてきたものは TRAY から外れる（二重に出ない）", async ({ page, seed }) => {
     await seed(PARKED);
     await dropOnBoardRow(page, "p");
     await expect.poll(async () => (await byTitle(page, "親の案件")).pageId).toBe(BOARD);
 
-    for (const name of ["親の案件", "子その1", "孫"]) {
-      expect((await byTitle(page, name)).stock).toBe(false);
-    }
     // 画面にも1か所だけ
     await expect(page.locator('[data-task-id="c1"]')).toHaveCount(1);
   });
 
   test("複数まとめて選んで持ってくると、それぞれの子も来る", async ({ page, seed }) => {
-    await withViews(page);
     await seed(PARKED);
 
     // 2件を選ぶ
@@ -88,7 +78,6 @@ test.describe("ブロック本文へ親子ごと持ってくる", () => {
   });
 
   test("段組みの列に落とすと、一族ごとその列に入る", async ({ page, seed }) => {
-    await withViews(page);
     await seed({
       tasks: [
         ...PARKED.tasks.filter((x) => x.id !== "anchor"),

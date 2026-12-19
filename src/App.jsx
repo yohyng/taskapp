@@ -148,7 +148,6 @@ const DEFAULT_PROJECT_RULES = {
 
 const DEFAULT_PROJECT_ORDER = {};
 
-// STOCK ビュー: 日付を決めずに寝かせるタスクの置き場。任意に増やせて色を変えられる。
 // タスク個別の見た目
 const TASK_TEXT_COLORS = [
   { key: "", label: "既定" },
@@ -370,10 +369,6 @@ const SLASH_COMMANDS = [
     },
   },
   {
-    key: "stock", group: "予定", label: "STOCK", hint: "日付を外して寝かせる", keywords: "stock すとっく あとで later",
-    run: ({ task, ctx }) => ctx.upsertTask({ id: task.id, stock: true, stockViewId: ctx.defaultStockViewId, scheduledDate: "", today: false, thisWeek: false }),
-  },
-  {
     key: "unschedule", group: "予定", label: "日付を外す", hint: "予定なしに戻す", keywords: "clear unschedule hizuke 日付",
     run: ({ task, ctx }) => ctx.upsertTask({ id: task.id, scheduledDate: "", today: false, thisWeek: false }),
   },
@@ -391,7 +386,7 @@ const SLASH_COMMANDS = [
     run: ({ ctx }) => ctx.addWeekRow(),
   },
   {
-    key: "col-frame", group: "段組み", label: "列に枠をつける", hint: "STOCK のような囲みにする", keywords: "frame 枠 かこみ わく box カード",
+    key: "col-frame", group: "段組み", label: "列に枠をつける", hint: "囲みにする", keywords: "frame 枠 かこみ わく box カード",
     run: ({ task, ctx }) => ctx.setStyle(task, { framed: !task.style?.framed }),
   },
   {
@@ -449,7 +444,7 @@ function matchSlashCommands(query, commands) {
   const list = commands || SLASH_COMMANDS;
   const q = kana(query).trim();
   if (!q) return list;
-  // 名前がぴたり合うものを先に出す。「STOCK」と「STOCK一覧」のように
+  // 名前がぴたり合うものを先に出す。「見出し」と「見出し1」のように
   // 名前が被ると、打った通りのものが埋もれてしまうため。
   const rank = (c) => {
     const label = kana(c.label);
@@ -465,18 +460,6 @@ function matchSlashCommands(query, commands) {
     .map((x) => x.c);
 }
 
-const STOCK_VIEW_COLORS = [
-  "#a78bfa", // violet
-  "#60a5fa", // blue
-  "#34d399", // emerald
-  "#fbbf24", // amber
-  "#f472b6", // pink
-  "#f87171", // red
-  "#22d3ee", // cyan
-  "#a3a3a3", // neutral
-];
-const DEFAULT_STOCK_VIEWS = [{ id: "stock", name: "STOCK", color: STOCK_VIEW_COLORS[0] }];
-const STOCK_VIEWS_SETTING_KEY = "stock_views";
 
 // ドキュメント型の「ページ」。タスク管理とは別に、Notion のように
 // ブロックを縦に並べて書く場所。中身は同じタスク（blockType 付き）で、
@@ -1033,21 +1016,6 @@ function App() {
     saveCustomTypes: persistCustomTypes,
   }), [customBlockTypes, persistCustomTypes]);
 
-  const [stockViews, setStockViews] = useState(() => {
-    try {
-      const raw = localStorage.getItem("taskspace-stock-views");
-      const parsed = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(parsed) && parsed.length) return parsed;
-    } catch { /* 壊れていたら既定に戻す */ }
-    return DEFAULT_STOCK_VIEWS;
-  });
-
-  // ビュー定義は app_settings に載せて全端末で共有する
-  const persistStockViews = useCallback((next) => {
-    setStockViews(next);
-    try { localStorage.setItem("taskspace-stock-views", JSON.stringify(next)); } catch { /* quota */ }
-    dbSaveSetting(STOCK_VIEWS_SETTING_KEY, JSON.stringify(next));
-  }, []);
   const [inboxItems, setInboxItems] = useState(boot.inboxItems || SAMPLE_INBOX);
   const [search, setSearch] = useState("");
   const [showDone, setShowDone] = useState(true);
@@ -1147,11 +1115,10 @@ function App() {
   // 下の段のどれを出すか。消すのではなく、しまっておくだけ。
   // 中のタスクはそのまま残るので、いつでも戻せる。
   const [hiddenPanels, setHiddenPanels] = useState(() => {
-    // STOCK はボードのブロックから触れるので、下の段では既定でしまっておく
     try {
       const raw = localStorage.getItem("taskspace-hidden-panels");
-      return new Set(raw ? JSON.parse(raw) : ["stock"]);
-    } catch { return new Set(["stock"]); }
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch { return new Set(); }
   });
   function togglePanel(key) {
     setHiddenPanels((prev) => {
@@ -1178,7 +1145,7 @@ function App() {
     commitState((current) => ({
       ...current,
       tasks: (current.tasks || []).map((t) => (
-        ids.has(t.id) ? { ...t, category: "", project: "", plain: true, stock: false, stockViewId: null } : t
+        ids.has(t.id) ? { ...t, category: "", project: "", plain: true } : t
       )),
       // プロジェクトの定義も空にする。中身を出したあとの空の箱を残さない。
       projectRules: {},
@@ -1275,11 +1242,8 @@ function App() {
     } else if (dst.type === "weekly") {
       patch = { thisWeek: true, today: false, scheduledDate: "" };
       label = "Weekly";
-    } else if (dst.type === "stock-zone") {
-      patch = { stock: true, stockViewId: dst.viewId, scheduledDate: "", today: false, thisWeek: false };
-      label = stockViews.find((v) => v.id === dst.viewId)?.name || "STOCK";
     } else if (dst.type === "project") {
-      patch = { category: dst.category, project: dst.project, parentId: null, stock: false };
+      patch = { category: dst.category, project: dst.project, parentId: null };
       label = `${dst.category} / ${dst.project}`;
     } else if (dst.type === "page-zone" || dst.type === "page-block") {
       // ブロック本文へは、親子をそのまま連れて移す
@@ -1322,7 +1286,7 @@ function App() {
   }
 
   // 選んだタスクを、ぶら下がっている子ごとブロック本文へ移す。
-  // 子を置いてくると、親だけ移って中身が TRAY や STOCK に残ってしまう。
+  // 子を置いてくると、親だけ移って中身が TRAY に残ってしまう。
   function moveSubtreesIntoPage(ids, pageId, target) {
     const moved = new Set();
     for (const id of ids) {
@@ -1551,7 +1515,7 @@ function App() {
     if (src.type === "task" && dst.type === "project") {
       const task = taskMap.get(src.id);
       if (!task) return;
-      upsertTask({ id: src.id, category: dst.category, project: dst.project, parentId: null, stock: false });
+      upsertTask({ id: src.id, category: dst.category, project: dst.project, parentId: null });
       setToast(task.parentId ? `親子解除：${dst.category} / ${dst.project} の並列タスクにしました` : `移動：${dst.category} / ${dst.project} に変更しました`);
       return;
     }
@@ -1695,22 +1659,6 @@ function App() {
         { ...moved, ...intoPage(moved, dst.pageId), parentId: null, rowKey: null, col: 0, colWidth: null },
       ]);
       setToast("ブロックに移しました");
-      return;
-    }
-
-    // Task → STOCK (日付を外して寝かせる。category/project は維持)
-    if (src.type === "task" && dst.type === "stock-zone") {
-      const name = stockViews.find((v) => v.id === dst.viewId)?.name || "STOCK";
-      upsertTask({ id: src.id, stock: true, stockViewId: dst.viewId, scheduledDate: "", today: false, thisWeek: false });
-      setToast(`${name}に入れました`);
-      return;
-    }
-
-    // Tray item → STOCK (タスク化してストックへ)
-    if (src.type === "tray" && dst.type === "stock-zone") {
-      const name = stockViews.find((v) => v.id === dst.viewId)?.name || "STOCK";
-      acceptInboxItem(src.id, "", "", { plain: true, stock: true, stockViewId: dst.viewId });
-      setToast(`TRAYから${name}に移しました`);
       return;
     }
 
@@ -2057,16 +2005,6 @@ function App() {
           }
         } catch { /* 壊れていたらローカルのまま */ }
       }
-      const remoteViews = settings?.[STOCK_VIEWS_SETTING_KEY];
-      if (remoteViews) {
-        try {
-          const parsed = typeof remoteViews === "string" ? JSON.parse(remoteViews) : remoteViews;
-          if (Array.isArray(parsed) && parsed.length) {
-            setStockViews(parsed);
-            localStorage.setItem("taskspace-stock-views", JSON.stringify(parsed));
-          }
-        } catch { /* 壊れていたらローカルのまま */ }
-      }
     });
   }, []);
 
@@ -2240,31 +2178,6 @@ function App() {
   function categoryTone(categoryKey) {
     return toneClasses(categoryMap.get(categoryKey)?.tone || "neutral");
   }
-
-  // STOCK: 明示的に置かれた、日付を持たないタスク（プロジェクト所属は維持）。
-  // ビューごとに分け、そのビュー内に親がいないものをルートとして出すことで
-  // 親子階層をそのまま持ち込む。既定ビューは stockViewId 未設定のものも拾う。
-  const stockRootsByView = useMemo(() => {
-    const defaultViewId = stockViews[0]?.id;
-    const viewOf = (t) => t.stockViewId || defaultViewId;
-    const parked = tasks.filter((t) => t.stock && !t.archived);
-    const byView = new Map(stockViews.map((v) => [v.id, []]));
-    const inView = new Map();
-    parked.forEach((t) => {
-      const v = viewOf(t);
-      if (!byView.has(v)) return; // 削除済みビューに残った参照は無視
-      if (!inView.has(v)) inView.set(v, new Set());
-      inView.get(v).add(t.id);
-    });
-    parked.forEach((t) => {
-      const v = viewOf(t);
-      if (!byView.has(v)) return;
-      // 同じビューに親がいるなら、その親の下にぶら下げて描くのでルートにしない
-      if (t.parentId && inView.get(v)?.has(t.parentId)) return;
-      byView.get(v).push(t);
-    });
-    return byView;
-  }, [tasks, stockViews]);
 
   const projectsByCategory = useMemo(() => {
     const result = {};
@@ -2533,12 +2446,7 @@ function App() {
 
   function upsertTask(patch) {
     // categoryとprojectが設定されたらplainを自動でfalseに
-    let resolved = (patch.category || patch.project) ? { plain: false, ...patch } : patch;
-    // 不変条件: 予定が入ったタスクはストックに残さない
-    if (resolved.stock === undefined) {
-      const scheduled = !!resolved.scheduledDate || resolved.today === true || resolved.thisWeek === true;
-      if (scheduled) resolved = { ...resolved, stock: false };
-    }
+    const resolved = (patch.category || patch.project) ? { plain: false, ...patch } : patch;
     commitTasks((prev) => prev.map((task) => (task.id === resolved.id ? normalizeTask({ ...task, ...resolved }) : task)));
   }
 
@@ -3216,33 +3124,6 @@ function App() {
     exitSelectMode();
   }
 
-  function addStockView() {
-    const used = new Set(stockViews.map((v) => v.color));
-    const color = STOCK_VIEW_COLORS.find((c) => !used.has(c)) || STOCK_VIEW_COLORS[stockViews.length % STOCK_VIEW_COLORS.length];
-    const view = { id: `sv-${uid()}`, name: `STOCK ${stockViews.length + 1}`, color };
-    persistStockViews([...stockViews, view]);
-    setToast(`${view.name} を追加しました`);
-  }
-
-  function updateStockView(id, patch) {
-    persistStockViews(stockViews.map((v) => (v.id === id ? { ...v, ...patch } : v)));
-  }
-
-  // ビューを消しても中のタスクは消さない。行き場を失うので STOCK から出す。
-  function removeStockView(id) {
-    if (stockViews.length <= 1) { setToast("最後のSTOCKビューは削除できません"); return; }
-    const view = stockViews.find((v) => v.id === id);
-    const isDefault = stockViews[0]?.id === id;
-    commitTasks((prev) => prev.map((t) => {
-      const belongs = t.stock && (t.stockViewId === id || (isDefault && !t.stockViewId));
-      return belongs ? { ...t, stock: false, stockViewId: null } : t;
-    }));
-    persistStockViews(stockViews.filter((v) => v.id !== id));
-    setToast(`${view?.name || "ビュー"} を削除し、中のタスクはSTOCKから出しました`);
-  }
-
-  // 選択分をまとめて STOCK へ。プロジェクト所属はそのまま、日付だけ外す。
-  // TRAY 行はタスク化してから入れる（カテゴリなしのまま）。
   // ページ内でブロックを並べ替える。配列順がそのまま表示順。
   // 7days や TRAY からブロック本文に引っぱってきたときの持ち替え。
   // 日付のまま本文に置くと 7days にも残って二重に見えるので、予定は外す。
@@ -3256,8 +3137,6 @@ function App() {
       scheduledDate: "",
       today: false,
       thisWeek: false,
-      stock: false,
-      stockViewId: null,
     };
   }
 
@@ -3347,35 +3226,6 @@ function App() {
       [next[a], next[b]] = [next[b], next[a]];
       return next;
     });
-  }
-
-  function bulkMoveToStock(viewId) {
-    const trayIds = [...selectedTrayIds];
-    const taskCount = selectedIds.size;
-    const trayCount = trayIds.length;
-    const target = viewId || stockViews[0]?.id;
-    if (taskCount > 0) {
-      commitTasks((prev) => prev.map((t) => selectedIds.has(t.id)
-        ? { ...t, stock: true, stockViewId: target, scheduledDate: "", today: false, thisWeek: false }
-        : t));
-    }
-    trayIds.forEach((id) => {
-      const item = inboxItems.find((i) => i.id === id);
-      if (!item) return;
-      const newTask = normalizeTask({ id: uid(), title: item.title, status: "未着手", parentId: null, memo: "", dueDate: "", plain: true, stock: true, stockViewId: target });
-      commitState((current) => ({
-        ...current,
-        tasks: [newTask, ...current.tasks],
-        inboxItems: (current.inboxItems || []).filter((i) => i.id !== id),
-      }));
-      addTombstone(TOMBSTONE_TRAY_KEY, id);
-      dbDeleteTrayItem(id);
-      dbUpsertTaskRow(newTask);
-    });
-    const name = stockViews.find((v) => v.id === target)?.name || "STOCK";
-    setToast(`${taskCount + trayCount}件を${name}に入れました`);
-    setShowMovePanel(false);
-    exitSelectMode();
   }
 
   // ツールバーの現在値表示用。選択分で揃っているときだけその値を返す。
@@ -3568,7 +3418,6 @@ function App() {
     upsertTask,
     removeTask,
     toggleDone,
-    defaultStockViewId: stockViews[0]?.id,
     // 段組み: このブロックの横に新しい列を作る。
     // 行は rowKey で束ねるので、まだ単独ならこのブロックを起点に行を起こす。
     addColumn: (task, dir) => {
@@ -3634,7 +3483,6 @@ function App() {
     addWeekRow: (...a) => slashHandlers.current.addWeekRow(...a),
     removeColumn: (...a) => slashHandlers.current.removeColumn(...a),
     setStyle: (...a) => slashHandlers.current.setStyle(...a),
-    get defaultStockViewId() { return slashHandlers.current.defaultStockViewId; },
   }), []);
 
   const selectionValue = useMemo(() => ({
@@ -3776,10 +3624,10 @@ function App() {
   // ⚙ を開いたときだけ数える（千行を毎回なめない）
   const usageLines = useMemo(
     () => (showSettingsPanel ? formatUsage(usageCounts({
-      tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels,
+      tasks, inboxItems, categories, projectRules, customBlockTypes, panes, hiddenPanels,
       drive: hasDrive(),
     })) : []),
-    [showSettingsPanel, tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels],
+    [showSettingsPanel, tasks, inboxItems, categories, projectRules, customBlockTypes, panes, hiddenPanels],
   );
   const [paneLayouts, setPaneLayouts] = useState(() => {
     try { const value = JSON.parse(localStorage.getItem("taskspace-pane-layouts-v1") || "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
@@ -4145,7 +3993,6 @@ function App() {
   const dayDeps = {
     tasks: filteredTasks, projectRules, childrenOf, toggleDone, removeTask,
     categoryTone, setSelectedTaskId, selectedTaskId, setSelectedProject, addTask,
-    stockViews, stockRootsByView, updateStockView,
   };
 
   // 7days の下の自由ブロック。ページ本文と同じものを、固定の持ち主で置いている。
@@ -4221,14 +4068,14 @@ function App() {
               <div className="rounded-lg border border-white/10 bg-white/[0.02]">
                 <div className="sticky top-0 flex items-baseline justify-between gap-2 border-b border-white/10 ts-bg-veil px-2 py-1.5 backdrop-blur">
                   <span className="text-sm font-bold text-neutral-200">TRAY</span>
-                  <span className="text-[10px] text-neutral-500">{tasks.filter(t => !t.archived && !t.stock && !t.pageId).length + inboxItems.length}</span>
+                  <span className="text-[10px] text-neutral-500">{tasks.filter(t => !t.archived && !t.pageId).length + inboxItems.length}</span>
                 </div>
                 <div className="flex flex-col gap-0.5 px-2 py-2">
                   {(() => {
                     // TRAY は「まだどこにも置いていないもの」だけ。
                     // 日付が付いていれば 7days に、pageId があればボードに出ているので、
                     // ここに重ねて出すと同じものが2か所に見える。
-                    const rootTrayTasks = tasks.filter(t => !t.archived && !t.stock && !t.pageId && !t.scheduledDate && !t.parentId);
+                    const rootTrayTasks = tasks.filter(t => !t.archived && !t.pageId && !t.scheduledDate && !t.parentId);
                     return rootTrayTasks.map((task, idx) => (
                       <TrayTask
                         key={task.id}
@@ -4276,38 +4123,6 @@ function App() {
                 </div>
               </div>
             </div>
-            )}
-            {/* STOCK views。しまっているときは丸ごと出さない */}
-            {!hiddenPanels.has("stock") && stockViews.map((view) => (
-              <div key={view.id} className="min-w-0">
-                <StockColumn
-                  view={view}
-                  tasks={stockRootsByView.get(view.id) || []}
-                  childrenOf={childrenOf}
-                  categoryTone={categoryTone}
-                  toggleDone={toggleDone}
-                  upsertTask={upsertTask}
-                  removeTask={removeTask}
-                  selectedTaskId={selectedTaskId}
-                  setSelectedTaskId={setSelectedTaskId}
-                  selectMode={selectMode}
-                  onUnstock={(id) => upsertTask({ id, stock: false, stockViewId: null })}
-                  onUpdateView={(patch) => updateStockView(view.id, patch)}
-                  onRemoveView={() => removeStockView(view.id)}
-                  canRemove={stockViews.length > 1}
-                />
-              </div>
-            ))}
-            {!hiddenPanels.has("stock") && (
-              <div className="min-w-0">
-                <button
-                  onClick={addStockView}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-white/15 px-3 py-3 text-xs text-neutral-500 transition hover:border-white/30 hover:bg-white/[0.04] hover:text-neutral-300"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  STOCKビューを追加
-                </button>
-              </div>
             )}
           </div>
           {/* 5列モードでもカレンダーは下に残す */}
@@ -4788,7 +4603,6 @@ function App() {
                       しまっても中身は消えません。いつでも戻せます。
                     </div>
                     {[
-                      ["stock", "STOCK"],
                       ["tray", "TRAY"],
                       ["7days", "7days"],
                       ["calendar", "カレンダー"],
@@ -5101,19 +4915,6 @@ function App() {
           {showMovePanel && (
             <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[60] w-64 max-h-[60vh] overflow-y-auto rounded-xl border border-white/15 ts-surface p-1.5 shadow-2xl">
               <div className="mb-1 px-2 text-[10px] text-neutral-600">移動先を選択</div>
-              <div className="my-1 border-t border-white/10" />
-              <div className="px-2 pt-0.5 pb-1 text-[10px] font-semibold text-neutral-500">STOCK</div>
-              {stockViews.map((view) => (
-                <button
-                  key={view.id}
-                  onClick={() => bulkMoveToStock(view.id)}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium transition hover:bg-white/[0.07]"
-                  style={{ color: view.color }}
-                >
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: view.color }} />
-                  <span className="min-w-0 flex-1 truncate">{view.name}</span>
-                </button>
-              ))}
               <div className="my-1 border-t border-white/10" />
               {categories.map((cat) => (
                 <div key={cat.key}>
@@ -5795,149 +5596,6 @@ function WeeklyColumn({
   );
 }
 
-// STOCK ビュー: 日付を決めずに寝かせておくタスクの置き場。
-// プロジェクト所属は保ったままなので PJ ボードにも出続ける（Notion の同期ブロック的な見え方）。
-// ビュー内に親がいる場合はその下にぶら下がるので、親子階層もそのまま持ち込める。
-// zoneKey: 同じ STOCK を2か所（パネルとブロック）に出すので、置き場の名札を分ける。
-// 同じ名札だと dnd-kit がどちらか一方しか見なくなり、落としても入らない。
-function StockColumn({ view, tasks, childrenOf, categoryTone, toggleDone, upsertTask, removeTask, selectedTaskId, setSelectedTaskId, selectMode, selectedIds, onToggleSelect, onUnstock, onUpdateView, onRemoveView, canRemove, zoneKey = "panel" }) {
-  const { setNodeRef, isOver } = useDroppable({
-    id: `stock-zone-${zoneKey}-${view.id}`,
-    data: { type: "stock-zone", viewId: view.id },
-  });
-  const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState(view.name);
-  const [showColors, setShowColors] = useState(false);
-
-  useEffect(() => { setNameDraft(view.name); }, [view.name]);
-
-  function commitName() {
-    const clean = nameDraft.trim();
-    if (clean && clean !== view.name) onUpdateView({ name: clean });
-    else setNameDraft(view.name);
-    setEditingName(false);
-  }
-
-  return (
-    <div
-      ref={setNodeRef}
-      className={classNames("rounded-lg border bg-white/[0.02] transition", isOver && "brightness-125")}
-      style={{ borderColor: isOver ? view.color : "rgba(255,255,255,0.1)", backgroundColor: isOver ? `${view.color}14` : undefined }}
-    >
-      <div className="sticky top-0 flex items-center gap-1.5 border-b border-white/10 ts-bg-veil px-2 py-1.5 backdrop-blur">
-        <button
-          onClick={() => setShowColors((v) => !v)}
-          title="色を変える"
-          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/20 transition hover:ring-white/60"
-          style={{ backgroundColor: view.color }}
-        />
-        {editingName ? (
-          <input
-            autoFocus
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-            onBlur={commitName}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); commitName(); }
-              if (e.key === "Escape") { setNameDraft(view.name); setEditingName(false); }
-            }}
-            className="min-w-0 flex-1 rounded border-b border-white/25 bg-transparent text-sm font-bold outline-none"
-            style={{ color: view.color }}
-          />
-        ) : (
-          <button
-            onClick={() => setEditingName(true)}
-            title="クリックで名前を変更"
-            className="group/name flex min-w-0 flex-1 items-center gap-1 text-left text-sm font-bold"
-            style={{ color: view.color }}
-          >
-            <span className="min-w-0 truncate">{view.name}</span>
-            <Pencil className="h-2.5 w-2.5 shrink-0 opacity-0 transition group-hover/name:opacity-60" />
-          </button>
-        )}
-        <span className="shrink-0 text-[10px] text-neutral-500">{tasks.length}</span>
-        {canRemove && (
-          <button
-            onClick={onRemoveView}
-            title="このビューを削除（中のタスクは消えません）"
-            className="shrink-0 rounded p-0.5 text-neutral-600 transition hover:bg-white/10 hover:text-red-300"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-        )}
-      </div>
-
-      {showColors && (
-        <div className="flex flex-wrap gap-1.5 border-b border-white/10 px-2 py-1.5">
-          {STOCK_VIEW_COLORS.map((c) => (
-            <button
-              key={c}
-              onClick={() => { onUpdateView({ color: c }); setShowColors(false); }}
-              className={classNames(
-                "h-4 w-4 rounded-full transition",
-                view.color === c ? "ring-2 ring-white/70" : "ring-1 ring-white/20 hover:ring-white/50"
-              )}
-              style={{ backgroundColor: c }}
-            />
-          ))}
-        </div>
-      )}
-
-      <div className="flex min-h-[80px] flex-col gap-0.5 px-2 py-2">
-        {tasks.length === 0 ? (
-          <div className="rounded-md border border-dashed border-white/10 p-3 text-center text-[11px] leading-relaxed text-neutral-600">
-            日付を決めずに
-            <br />
-            寝かせるタスクをここへ
-          </div>
-        ) : (
-          tasks.map((task, idx) => (
-            <div key={task.id} className="group/stock relative">
-              <TrayTask
-                listNumber={numberedIndex(tasks, idx)}
-                task={task}
-                depth={0}
-                toggleDone={toggleDone}
-                upsertTask={upsertTask}
-                removeTask={removeTask}
-                setSelectedTaskId={setSelectedTaskId}
-                selectedTaskId={selectedTaskId}
-                childrenOf={childrenOf}
-                selectMode={selectMode}
-                onIndent={() => {
-                  if (idx === 0) return;
-                  upsertTask({ id: task.id, parentId: tasks[idx - 1].id });
-                }}
-                onOutdent={() => {
-                  if (!task.parentId) return;
-                  upsertTask({ id: task.id, parentId: null });
-                }}
-              />
-              {task.project && (
-                <span className={classNames(
-                  "pointer-events-none absolute right-6 top-1 rounded border px-1 py-px text-[9px] leading-none",
-                  categoryTone(task.category).panel,
-                  categoryTone(task.category).accent
-                )}>
-                  {task.project}
-                </span>
-              )}
-              <button
-                onClick={(e) => { e.stopPropagation(); onUnstock(task.id); }}
-                title="ストックから戻す"
-                className="absolute right-1 top-1 rounded p-0.5 text-neutral-600 opacity-0 transition hover:bg-white/10 hover:text-neutral-200 group-hover/stock:opacity-100"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-
 function InboxTray({ label = "TRAY", items, updateInboxItem, removeInboxItem, moveInboxItem, addInboxItem, acceptInboxItem, selectMode, selectedTrayIds, onToggleTraySelect }) {
   const [open, setOpen] = useState(true);
   const [draft, setDraft] = useState("");
@@ -6184,7 +5842,7 @@ function LongPressMenu({ x, y, task, upsertTask, projectsByCategory, categories,
 // 届いて取りこぼされる。
 // タスク1行ぶんの振る舞いをまとめたフック。
 //
-// PJボード・TRAY/STOCK・7days で「1行」の見た目は違うが、中身の振る舞い
+// PJボード・TRAY・7days で「1行」の見た目は違うが、中身の振る舞い
 // （選択・フォーカスモード・ドラッグ・インライン編集・キーボード操作）は同じ。
 // ここに1つだけ持たせて、各ビューは返ってきた props を撒いて自分の装飾を足す。
 //
@@ -7074,54 +6732,6 @@ function TableOfContents({ blocks }) {
   );
 }
 
-function StockBlock({ task, upsertTask, deps }) {
-  const { stockViews, stockRootsByView, childrenOf, categoryTone, toggleDone, removeTask,
-    setSelectedTaskId, selectedTaskId, updateStockView } = deps || {};
-  const views = stockViews || [];
-  const view = views.find((v) => v.id === task.viewId) || views[0];
-  if (!view) return <div className="px-1 py-1 text-[11.5px] text-neutral-600">STOCK がありません。</div>;
-
-  return (
-    <div className="min-w-0">
-      {/* どのビューを見ているか。STOCK が何本かあるときだけ選ばせる。 */}
-      {views.length > 1 && (
-        <div className="mb-0.5 flex flex-wrap items-center gap-1">
-          {views.map((v) => (
-            <button
-              key={v.id}
-              onClick={(e) => { e.stopPropagation(); upsertTask?.({ id: task.id, viewId: v.id }); }}
-              className={classNames(
-                "rounded px-1 py-0.5 text-[9px] transition",
-                v.id === view.id ? "ts-text" : "text-neutral-600 hover:text-neutral-300",
-              )}
-              style={v.id === view.id ? { color: v.color } : undefined}
-            >
-              {v.name}
-            </button>
-          ))}
-        </div>
-      )}
-      <StockColumn
-        zoneKey={`block-${task.id}`}
-        view={view}
-        tasks={stockRootsByView?.get(view.id) || []}
-        childrenOf={childrenOf}
-        categoryTone={categoryTone}
-        toggleDone={toggleDone}
-        upsertTask={upsertTask}
-        removeTask={removeTask}
-        selectedTaskId={selectedTaskId}
-        setSelectedTaskId={setSelectedTaskId}
-        selectMode={false}
-        onUnstock={(id) => upsertTask?.({ id, stock: false, stockViewId: null })}
-        onUpdateView={(patch) => updateStockView?.(view.id, patch)}
-        onRemoveView={() => {}}
-        canRemove={false}
-      />
-    </div>
-  );
-}
-
 function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask, toggleDone, setSelectedTaskId, siblings, idx, ops, collapsedSet, onToggleCollapse, dayDeps }) {
   const children = childrenOf?.(task.id) || [];
   // トグルは閉じている間、子を隠す
@@ -7482,7 +7092,7 @@ function BlockArea({
             {row.cols.map((colBlocks, ci) => {
               const colNum = row.single ? 0 : row.colNums[ci];
               const width = colBlocks.find((b) => b.colWidth)?.colWidth || 1;
-              // 先頭が「枠つき」の列は、STOCK ビューのような囲みで描く。
+              // 先頭が「枠つき」の列は、囲みで描く。
               // 先頭の行が見出しの帯、その下が中身になる。
               // 枠は列のどれかが持っていれば立てる。先頭に何か入っただけで
               // 枠が消えると、列を作り直したように見えてしまう。
@@ -8109,7 +7719,7 @@ function TaskBlock({
       >
         <BlockGutter block={b} compact={compactGutter} task={task} onDuplicate={onDuplicateBlock} />
         <div className="min-w-0 flex-1">{bodySlot()}</div>
-        {/* 日付や STOCK のブロックは中身が自前の見た目なので、⠿ のメニューに
+        {/* 日付のブロックは中身が自前の見た目なので、⠿ のメニューに
             気づきにくい。消す口を直接出しておく。 */}
         <button
           onClick={(e) => { e.stopPropagation(); blockOptions.removeTask?.(task.id); }}

@@ -1,53 +1,36 @@
 import { test, expect, storedTasks, STORAGE_KEY } from "./helpers.js";
 
 // 下の段は「しまう」だけで、中身は消さない。
-const VIEWS = [{ id: "stock", name: "STOCK", color: "#a78bfa" }];
 const t = (id, title, over = {}) => ({
   id, title, category: "", project: "", blockType: "task", status: "未着手",
   parentId: null, archived: false, scheduledDate: "", plain: true, stock: false,
   stockViewId: null, style: null, canvasX: null, canvasY: null, pageId: null,
   rowKey: null, col: 0, colWidth: null, codeLang: "", dayDate: "", viewId: "", ...over,
 });
-const withViews = (page) => page.addInitScript(
-  ([v]) => localStorage.setItem("taskspace-stock-views", JSON.stringify(v)), [VIEWS]);
 const openSettings = (page) => page.locator('button[title="Columns / Category Settings"], button[title*="Settings"]').first().click();
 
 test.describe("下の段をしまう", () => {
-  test("STOCK は既定でしまってある", async ({ page, seed }) => {
-    await withViews(page);
+  test("既定では、どの段もしまっていない", async ({ page, seed }) => {
     // 既定の挙動を見るので、フィクスチャが入れた指定を外す
     await page.addInitScript(() => localStorage.removeItem("taskspace-hidden-panels"));
-    await seed({ tasks: [t("a", "ねかせたやつ", { stock: true, stockViewId: "stock" })] });
-    await expect(page.getByText("STOCKビューを追加")).toHaveCount(0);
+    await seed({ tasks: [t("a", "なにか")] });
+    await expect(page.getByText("TRAY", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("なにか", { exact: true })).toBeVisible();
   });
 
-  test("しまっても、中のタスクは消えない", async ({ page, seed }) => {
-    await withViews(page);
-    await page.addInitScript(() => localStorage.removeItem("taskspace-hidden-panels"));
-    await seed({ tasks: [t("a", "ねかせたやつ", { stock: true, stockViewId: "stock" })] });
-
-    const task = (await storedTasks(page)).find((x) => x.id === "a");
-    expect(task.stock).toBe(true);
-    expect(task.title).toBe("ねかせたやつ");
-    // STOCK ビューの設定も残っている
-    expect(await page.evaluate(() =>
-      JSON.parse(localStorage.getItem("taskspace-stock-views")).length)).toBe(1);
-  });
-
-
-  test("設定から出し直せる", async ({ page, seed }) => {
-    await withViews(page);
-    await page.addInitScript(() => localStorage.removeItem("taskspace-hidden-panels"));
-    await seed({ tasks: [t("a", "ねかせたやつ", { stock: true, stockViewId: "stock" })] });
+  test("しまっても、中のタスクは消えない。設定から出し直せる", async ({ page, seed }) => {
+    await seed({ tasks: [t("a", "しまわれるやつ")] });
     await openSettings(page);
+    await page.getByRole("button", { name: /TRAY.*出ている/ }).click();
+    await expect(page.getByText("しまわれるやつ", { exact: true })).toHaveCount(0);
+    expect((await storedTasks(page)).find((x) => x.id === "a").title).toBe("しまわれるやつ");
 
-    await page.getByRole("button", { name: /STOCK.*しまってある/ }).click();
-    await expect(page.getByText("STOCKビューを追加")).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /STOCK.*出ている/ })).toBeVisible();
+    await page.getByRole("button", { name: /TRAY.*しまってある/ }).click();
+    await expect(page.getByText("しまわれるやつ", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /TRAY.*出ている/ })).toBeVisible();
   });
 
   test("しまった状態は読み直しても残る", async ({ page, seed }) => {
-    await withViews(page);
     await seed({ tasks: [t("a", "なにか")] });
     await openSettings(page);
     await page.getByRole("button", { name: /TRAY.*出ている/ }).click();

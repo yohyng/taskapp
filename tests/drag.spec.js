@@ -1,4 +1,4 @@
-import { test, expect, block, dayBlock, storedTask, storedTasks, countInPanel, dragTo, centerOf, DAY_COLUMN } from "./helpers.js";
+import { test, expect, block, dayBlock, storedTask, storedTasks, dragTo, centerOf, DAY_COLUMN } from "./helpers.js";
 
 test.describe("ドラッグ移動", () => {
   test("タスクを空の曜日カラムに落とすとその日に配置される", async ({ page }) => {
@@ -57,53 +57,5 @@ test.describe("ドラッグ移動", () => {
       return new Set(dates).size === 1 ? dates[0] : null;
     }).not.toBeNull();
     expect((await storedTask(page, "b-1")).scheduledDate).toBe("");
-  });
-
-  test("タスクをSTOCKに落とすとプロジェクトを保ったまま日付が外れる", async ({ page }) => {
-    const stock = await page.evaluate(() => {
-      const h = [...document.querySelectorAll("button")].find((e) => e.textContent.trim().startsWith("STOCK"));
-      const r = h.closest("div").parentElement.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height * 0.7 };
-    });
-
-    await dragTo(page, await centerOf(block(page, "a-solo")), stock);
-
-    await expect.poll(async () => (await storedTask(page, "a-solo")).stock).toBe(true);
-    expect(await storedTask(page, "a-solo")).toMatchObject({
-      project: "ALPHA",
-      category: "WORK",
-      scheduledDate: "",
-    });
-    // 同期ブロック的に、PJボードにも残り続ける
-    expect(await countInPanel(page, "ALPHA")).toBeGreaterThan(0);
-  });
-
-  test("STOCKから曜日カラムに戻すとストックが外れる", async ({ page }) => {
-    const stockBox = await page.evaluate(() => {
-      const h = [...document.querySelectorAll("button")].find((e) => e.textContent.trim().startsWith("STOCK"));
-      const r = h.closest("div").parentElement.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height * 0.7 };
-    });
-    await dragTo(page, await centerOf(block(page, "a-solo")), stockBox);
-    await expect.poll(async () => (await storedTask(page, "a-solo")).stock).toBe(true);
-
-    // ストック内の行と移動先の座標を同じタイミングで取る
-    const coords = await page.evaluate((sel) => {
-      const h = [...document.querySelectorAll("button")].find((e) => e.textContent.trim().startsWith("STOCK"));
-      const row = h.closest("div").parentElement.querySelector("[data-task-id]");
-      const a = row.getBoundingClientRect();
-      const cols = [...document.querySelectorAll(sel)];
-      const empty = cols.find((c) => c.querySelectorAll("[data-daytask]").length === 0);
-      const c = empty.getBoundingClientRect();
-      return {
-        from: { x: a.left + a.width / 2, y: a.top + a.height / 2 },
-        to: { x: c.left + c.width / 2, y: c.top + c.height * 0.6 },
-      };
-    }, DAY_COLUMN);
-
-    await dragTo(page, coords.from, coords.to);
-
-    await expect.poll(async () => (await storedTask(page, "a-solo")).stock).toBe(false);
-    expect((await storedTask(page, "a-solo")).scheduledDate).not.toBe("");
   });
 });

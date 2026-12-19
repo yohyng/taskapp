@@ -9,8 +9,8 @@ describe("使用状況を数える", () => {
     t("head", { pageId: "board-7days", blockType: "column" }),
     t("in-box", { parentId: "head", scheduledDate: "2026-12-20", style: { color: "red", pjTag: "" } }),
     t("page", { pageId: "p1", blockType: "heading1", memo: "めも" }),
-    t("stock", { stock: true }),
-    t("old", { archived: true, stock: true }),
+    t("plain"),
+    t("old", { archived: true }),
   ];
 
   it("置き場・欄・種別ごとの件数が出る（アーカイブは数えない）", () => {
@@ -22,7 +22,6 @@ describe("使用状況を数える", () => {
     expect(c.places["7days（日付つき）"]).toBe(2);
     expect(c.places["PJ の箱（ボード）"]).toBe(2);
     expect(c.places["ページ本文"]).toBe(1);
-    expect(c.places["STOCK"]).toBe(1);
     expect(c.fields["子タスク（親あり）"]).toBe(1);
     expect(c.fields["メモ"]).toBe(1);
     expect(c.blockTypes).toEqual({ task: 3, column: 1, heading1: 1 });
