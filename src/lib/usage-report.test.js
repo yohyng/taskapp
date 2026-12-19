@@ -9,7 +9,7 @@ describe("使用状況を数える", () => {
     t("head", { pageId: "board-7days", blockType: "column" }),
     t("in-box", { parentId: "head", scheduledDate: "2026-12-20", style: { color: "red", pjTag: "" } }),
     t("page", { pageId: "p1", blockType: "heading1", memo: "めも" }),
-    t("stock", { stock: true, recurrence: "weekly" }),
+    t("stock", { stock: true }),
     t("old", { archived: true, stock: true }),
   ];
 
@@ -25,7 +25,6 @@ describe("使用状況を数える", () => {
     expect(c.places["STOCK"]).toBe(1);
     expect(c.fields["子タスク（親あり）"]).toBe(1);
     expect(c.fields["メモ"]).toBe(1);
-    expect(c.fields["繰り返し"]).toBe(1);
     expect(c.blockTypes).toEqual({ task: 3, column: 1, heading1: 1 });
     expect(c.styleKeys).toEqual({ color: 1 });
     expect(c.pages).toBe(1);
@@ -33,7 +32,7 @@ describe("使用状況を数える", () => {
 
   it("使っていないものは 0 件として出る", () => {
     const lines = formatUsage(usageCounts({ tasks }));
-    expect(lines).toContain("  キャンバス配置: 0");
+    expect(lines).toContain("  並びのキー: 0");
     expect(lines).toContain("  期限（dueDate）: 0");
   });
 

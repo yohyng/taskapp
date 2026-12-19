@@ -37,7 +37,7 @@ test.describe("使用状況", () => {
     const box = page.locator("[data-usage-report]");
     await expect(box).toContainText("タスク 9件");
     await expect(box).toContainText("7days（日付つき）: 3");
-    await expect(box).toContainText("キャンバス配置: 0");
+    await expect(box).toContainText("並びのキー: 0");
     await expect(box).not.toContainText("親タスク");
     await expect(page.locator("[data-usage-copy]")).toBeVisible();
   });

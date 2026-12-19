@@ -64,7 +64,6 @@ import {
   Trash2,
   FileText,
   Info,
-  Pin,
   Pencil,
   Mic,
   Square,
@@ -398,14 +397,6 @@ const SLASH_COMMANDS = [
   {
     key: "col-clear", group: "段組み", label: "段組みをやめる", hint: "縦に戻す", keywords: "column 段組み 解除 縦",
     run: ({ task, ctx }) => ctx.clearColumns(task),
-  },
-  {
-    key: "to-canvas", group: "予定", label: "キャンバスへ", hint: "自由配置に置く", keywords: "canvas キャンバス 配置",
-    run: ({ task, ctx }) => ctx.placeOnCanvas(task),
-  },
-  {
-    key: "off-canvas", group: "予定", label: "キャンバスから外す", hint: "自由配置をやめる", keywords: "canvas キャンバス 外す",
-    run: ({ task, ctx }) => ctx.upsertTask({ id: task.id, canvasX: null, canvasY: null }),
   },
   {
     key: "done", group: "操作", label: "完了", hint: "完了にする", keywords: "done complete kanryou 完了",
@@ -2553,7 +2544,7 @@ function App() {
 
   // atEnd: 末尾に足す（列の下の「追加…」欄から足したとき）。
   // 指定が無ければ、これまでどおり先頭に足す（上の入力欄・メモなど）。
-  function addTask({ title, category, project, parentId = null, thisWeek = false, today = false, dueDate = "", plain = false, select = false, scheduledDate = "", afterId = null, atEnd = false, silent = false, canvasX = null, canvasY = null, pageId = null, blockType = "task", allowEmpty = false, rowKey = null, col = 0, colWidth = null, blockText = false }) {
+  function addTask({ title, category, project, parentId = null, thisWeek = false, today = false, dueDate = "", plain = false, select = false, scheduledDate = "", afterId = null, atEnd = false, silent = false, pageId = null, blockType = "task", allowEmpty = false, rowKey = null, col = 0, colWidth = null, blockText = false }) {
     const clean = blockText ? normalizeBlockText(title) : normalizeTitle(title);
     // ページ本文は空のブロックも成立する（Notion と同じ）
     if (!clean && !allowEmpty) return null;
@@ -2573,8 +2564,6 @@ function App() {
       memo: parent ? `「${parent.title}」の子タスクとして追加` : "",
       dueDate,
       scheduledDate,
-      canvasX,
-      canvasY,
       pageId,
       blockType,
       rowKey,
@@ -3623,11 +3612,6 @@ function App() {
         t.rowKey === task.rowKey ? { ...t, rowKey: null, col: 0 } : t));
     },
 
-    // キャンバスに置く。重ならないよう、既にある分だけ少しずらす。
-    placeOnCanvas: (task) => {
-      const n = tasks.filter((t) => t.canvasX != null).length;
-      upsertTask({ id: task.id, canvasX: 40 + (n % 4) * 280, canvasY: 40 + Math.floor(n / 4) * 90 });
-    },
     setBlockType: (task, blockType) => {
       // 区切り線は本文を持たないので、タイトルは種別名で置いておく
       const patch = { id: task.id, blockType };
@@ -3649,7 +3633,6 @@ function App() {
     clearColumns: (...a) => slashHandlers.current.clearColumns(...a),
     addWeekRow: (...a) => slashHandlers.current.addWeekRow(...a),
     removeColumn: (...a) => slashHandlers.current.removeColumn(...a),
-    placeOnCanvas: (...a) => slashHandlers.current.placeOnCanvas(...a),
     setStyle: (...a) => slashHandlers.current.setStyle(...a),
     get defaultStockViewId() { return slashHandlers.current.defaultStockViewId; },
   }), []);
@@ -8741,12 +8724,6 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
         )}
         meta={() => (
           <>
-            {task.pinnedDate && (
-              <div className="mt-0.5 flex items-center gap-0.5 text-[9px] text-amber-300/80">
-                <Pin className="h-2.5 w-2.5" />
-                <span>{task.pinnedDate.slice(5).replace("-", "/")}</span>
-              </div>
-            )}
             {compact && (
               <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9px] text-neutral-500">
                 {task.category || task.project ? (
@@ -9511,12 +9488,6 @@ function TrayTask({ task, listNumber, depth = 0, toggleDone, upsertTask, removeT
             {isDone ? <CheckCircle2 className="h-3 w-3" /> : <Circle className="h-3 w-3" />}
           </button>
         )}
-        meta={() => task.pinnedDate && (
-          <div className="flex items-center gap-0.5 text-[9px] text-amber-300/80">
-            <Pin className="h-2.5 w-2.5" />
-            <span>{task.pinnedDate.slice(5).replace("-", "/")}</span>
-          </div>
-        )}
       />
       {!folded && children.map((child, idx) => (
         <TrayTask
@@ -9923,9 +9894,7 @@ function CalendarView({ month, setMonth, tasks, projectRules, categoryTone, setS
         const scheduledMatch = task.scheduledDate
           ? task.scheduledDate === key
           : (task.today && key === toDateKey(new Date()));
-        const weeklyMatch = task.recurrence === "weekly" && Number(task.recurrenceDay) === date.getDay();
-        const beforeEnd = !task.recurrenceEnd || key <= task.recurrenceEnd;
-        if ((exactDate || scheduledMatch || (weeklyMatch && beforeEnd)) && !map[key].some((item) => item.id === task.id)) {
+        if ((exactDate || scheduledMatch) && !map[key].some((item) => item.id === task.id)) {
           map[key].push({ type: "task", ...task, calendarFromToday: scheduledMatch });
         }
       });
@@ -10023,7 +9992,7 @@ function CalendarView({ month, setMonth, tasks, projectRules, categoryTone, setS
                       onClick={() => setSelectedTaskId(item.id)}
                       className={classNames("whitespace-normal break-words rounded border px-1.5 py-0.5 text-left text-[10px] leading-snug", categoryTone(item.category || "").tag)}
                     >
-                      {item.calendarFromToday ? "Today / " : item.recurrence === "weekly" ? "↺ " : ""}{item.title}
+                      {item.calendarFromToday ? "Today / " : ""}{item.title}
                     </button>
                   )
                 ))}
@@ -10068,29 +10037,6 @@ function TaskInspector({ task, taskMap, categories, projectsByCategory, upsertTa
         <PropertyRow label="Project"><select value={task.project || ""} onChange={(event) => upsertTask({ id: task.id, project: event.target.value, plain: !task.category && !event.target.value })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none"><option value="">{task.category ? "（未選択）" : NO_CATEGORY_LABEL}</option>{siblingProjects.map((project) => <option key={project} value={project}>{project}</option>)}{task.project && !siblingProjects.includes(task.project) && <option value={task.project}>{task.project}</option>}</select></PropertyRow>
         <PropertyRow label="Status"><select value={task.status} onChange={(event) => upsertTask({ id: task.id, status: event.target.value })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none"><option>未着手</option><option>進行中</option><option>完了</option></select></PropertyRow>
         <PropertyRow label="Due"><DueDatePicker value={task.dueDate || ""} onChange={(v) => upsertTask({ id: task.id, dueDate: v })} /></PropertyRow>
-        <PropertyRow label="Pin日"><DueDatePicker value={task.pinnedDate || ""} onChange={(v) => upsertTask({ id: task.id, pinnedDate: v })} /></PropertyRow>
-        <PropertyRow label="Repeat">
-          <div className="grid min-w-0 gap-1.5">
-            <select value={task.recurrence || "none"} onChange={(event) => upsertTask({ id: task.id, recurrence: event.target.value, recurrenceDay: event.target.value === "weekly" ? Number(task.recurrenceDay ?? 3) : null })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none">
-              <option value="none">なし</option>
-              <option value="weekly">毎週</option>
-            </select>
-            {task.recurrence === "weekly" && (
-              <div className="grid min-w-0 grid-cols-2 gap-1.5">
-                <select value={Number(task.recurrenceDay ?? 3)} onChange={(event) => upsertTask({ id: task.id, recurrenceDay: Number(event.target.value) })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none">
-                  <option value={0}>日曜</option>
-                  <option value={1}>月曜</option>
-                  <option value={2}>火曜</option>
-                  <option value={3}>水曜</option>
-                  <option value={4}>木曜</option>
-                  <option value={5}>金曜</option>
-                  <option value={6}>土曜</option>
-                </select>
-                <input type="date" value={task.recurrenceEnd || ""} onChange={(event) => upsertTask({ id: task.id, recurrenceEnd: event.target.value })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none" title="繰り返し終了日" />
-              </div>
-            )}
-          </div>
-        </PropertyRow>
         {(() => {
           const tdk = toDateKey(new Date());
           const wk = weekDateKeys(new Date());
