@@ -34,6 +34,7 @@ import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from
 import { shiftState, sameValue } from "./lib/undo-rebase";
 import { outdentBlocks } from "./lib/outdent";
 import { followUpdates, reloadToLatest } from "./lib/app-update";
+import { usageCounts, formatUsage } from "./lib/usage-report";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
@@ -3894,6 +3895,14 @@ function App() {
     try { return localStorage.getItem("taskspace-active-pane-v1"); } catch { return null; }
   });
   const activePane = panes.find((p) => p.id === activePaneId) || panes[0];
+  // ⚙ を開いたときだけ数える（千行を毎回なめない）
+  const usageLines = useMemo(
+    () => (showSettingsPanel ? formatUsage(usageCounts({
+      tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels,
+      notion: !!(notionToken && notionDbId), drive: hasDrive(),
+    })) : []),
+    [showSettingsPanel, tasks, inboxItems, categories, projectRules, stockViews, customBlockTypes, panes, hiddenPanels, notionToken, notionDbId],
+  );
   const [paneLayouts, setPaneLayouts] = useState(() => {
     try { const value = JSON.parse(localStorage.getItem("taskspace-pane-layouts-v1") || "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
   });
@@ -5043,6 +5052,29 @@ function App() {
                             <div key={i} className="text-[10px] leading-5 text-neutral-500">{line}</div>
                           ))
                         }
+                      </div>
+                    </div>
+                    {/* どの機能が使われているか。外す前に、推測ではなく件数で確かめる。題名は出さない。 */}
+                    <div className="mt-2">
+                      <div className="mb-1 flex items-center justify-between">
+                        <span className="text-[10px] text-neutral-600">使用状況（件数だけ）</span>
+                        <button
+                          data-usage-copy
+                          onClick={() => {
+                            navigator.clipboard?.writeText(usageLines.join("\n")).then(
+                              () => toast("使用状況をコピーしました"),
+                              () => toast("コピーできませんでした"),
+                            );
+                          }}
+                          className="text-[10px] text-neutral-600 hover:text-neutral-400"
+                        >
+                          コピー
+                        </button>
+                      </div>
+                      <div data-usage-report className="rounded border border-white/[0.07] bg-black/30 p-1.5 font-mono">
+                        {usageLines.map((line, i) => (
+                          <div key={i} className="whitespace-pre text-[10px] leading-5 text-neutral-500">{line}</div>
+                        ))}
                       </div>
                     </div>
                   </div>

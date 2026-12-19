@@ -29,3 +29,16 @@ test.describe("起動の内訳", () => {
     await expect(page.locator("[data-boot-copy]")).toBeVisible();
   });
 });
+
+// 使っていない機能を外す前に、件数で確かめるための欄。
+test.describe("使用状況", () => {
+  test("⚙ に件数が出て、題名は出ない", async ({ page }) => {
+    await openSettings(page);
+    const box = page.locator("[data-usage-report]");
+    await expect(box).toContainText("タスク 9件");
+    await expect(box).toContainText("7days（日付つき）: 3");
+    await expect(box).toContainText("キャンバス配置: 0");
+    await expect(box).not.toContainText("親タスク");
+    await expect(page.locator("[data-usage-copy]")).toBeVisible();
+  });
+});
