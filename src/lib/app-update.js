@@ -136,3 +136,44 @@ export function followUpdates({
     win?.removeEventListener("keydown", onTouch, true);
   };
 }
+
+// 開きっぱなし・裏から戻しただけ、でも新しい版に気づけるようにする。
+// ブラウザが sw.js を見に行くのは「ページを開いたとき」だけなので、
+// ホーム画面に置いたアプリを裏から戻して使い続けていると、いつまでも気づかない。
+//   ・画面に戻ってきたとき（前に確かめてから minGapMs 以上あいていれば）
+//   ・開いたままなら intervalMs ごと（見えているときだけ）
+// 見つかったあとの読み直しは followUpdates に任せる（書きかけを消さない時機に）。
+// 返り値は後片付け。
+export function watchForUpdates({
+  container = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined,
+  doc = typeof document !== "undefined" ? document : undefined,
+  now = () => Date.now(),
+  minGapMs = 10 * 60_000,
+  intervalMs = 60 * 60_000,
+  checkMs = 10_000,
+} = {}) {
+  if (!container || !doc) return () => {};
+  // 起動のときはブラウザが自分で確かめているので、そこから数える
+  let lastCheck = now();
+  let checking = false;
+
+  const check = async () => {
+    if (checking || doc.visibilityState === "hidden") return;
+    if (now() - lastCheck < minGapMs) return;
+    checking = true;
+    lastCheck = now();
+    try {
+      const reg = await withTimeout(container.getRegistration(), checkMs);
+      if (reg) await withTimeout(reg.update(), checkMs);
+    } catch { /* 圏外など。次の機会にまた確かめる */ }
+    checking = false;
+  };
+  const onVisible = () => { if (doc.visibilityState === "visible") check(); };
+
+  doc.addEventListener("visibilitychange", onVisible);
+  const timer = setInterval(check, intervalMs);
+  return () => {
+    doc.removeEventListener("visibilitychange", onVisible);
+    clearInterval(timer);
+  };
+}

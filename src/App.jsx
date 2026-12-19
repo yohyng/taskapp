@@ -33,7 +33,8 @@ import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
 import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
 import { shiftState, sameValue } from "./lib/undo-rebase";
 import { outdentBlocks } from "./lib/outdent";
-import { followUpdates, reloadToLatest } from "./lib/app-update";
+import { followUpdates, reloadToLatest, watchForUpdates } from "./lib/app-update";
+import { onFetchTimeout } from "./lib/fetch-timeout";
 import { usageCounts, formatUsage } from "./lib/usage-report";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
@@ -932,6 +933,12 @@ function focusAdjacentBlock(fromEl, dir) {
   return next || null;
 }
 
+// 同期ログの1行。時刻を頭に付ける。
+function stampLine(msg) {
+  const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return `${time} ${msg}`;
+}
+
 function App() {
   const [boot] = useState(() => {
     try {
@@ -1067,6 +1074,8 @@ function App() {
   // 配信のあと、一度のリロードでは古い版のまま開く。起動直後に新しい版が
   // 主導権を握ったら読み直す（触ったあとなら、画面を離れたときに）。
   useEffect(() => followUpdates({ onReady: () => setUpdateReady(true) }), []);
+  // 開きっぱなし・裏から戻しただけでも、新しい版に気づく
+  useEffect(() => watchForUpdates(), []);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddMode, setQuickAddMode] = useState("note");
   const [quickAddTitle, setQuickAddTitle] = useState("");
@@ -1712,9 +1721,12 @@ function App() {
     [showSettingsPanel],
   );
   function addSyncLog(msg) {
-    const time = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    setSyncLog((prev) => [`${time} ${msg}`, ...prev].slice(0, 20));
+    setSyncLog((prev) => [stampLine(msg), ...prev].slice(0, 20));
   }
+  // 通信が時間切れになったら、同期ログに残す（実機で起きているかを確かめるため）。
+  useEffect(() => onFetchTimeout(({ label, ms }) => {
+    setSyncLog((prev) => [stampLine(`⚠ ${label}が${Math.round(ms / 1000)}秒返ってこないので打ち切りました`), ...prev].slice(0, 20));
+  }), []);
 
   // Save to localStorage immediately, Supabase debounced (load完了後のみ)
   const supabaseSaveTimer = useRef(null);

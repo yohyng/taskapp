@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { settleWorker, reloadToLatest, followUpdates } from "./app-update.js";
+import { settleWorker, reloadToLatest, followUpdates, watchForUpdates } from "./app-update.js";
 
 // sw まわりの小さな作り物。EventTarget に状態を持たせるだけ。
 function fakeWorker(state = "installing") {
@@ -20,6 +20,7 @@ function fakeDoc() {
   d.visibilityState = "visible";
   d.activeElement = null;
   d.hide = () => { d.visibilityState = "hidden"; d.dispatchEvent(new Event("visibilitychange")); };
+  d.show = () => { d.visibilityState = "visible"; d.dispatchEvent(new Event("visibilitychange")); };
   return d;
 }
 
@@ -167,5 +168,68 @@ describe("起動のあとで新しい版が主導権を握ったとき", () => {
     stop();
     container.takeover(next);
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("開いたまま・裏から戻したときに新しい版を確かめる", () => {
+  const setup = (over = {}) => {
+    vi.useFakeTimers();
+    let t = 1_000_000;
+    const reg = { update: vi.fn(async () => {}) };
+    const container = fakeContainer({ reg });
+    const doc = fakeDoc();
+    const off = watchForUpdates({ container, doc, now: () => t, minGapMs: 600_000, intervalMs: 3_600_000, ...over });
+    return { reg, container, doc, off, pass: (ms) => { t += ms; } };
+  };
+
+  it("しばらく裏にいて戻ってきたら、確かめに行く", async () => {
+    const { reg, doc, pass } = setup();
+    doc.hide();
+    pass(700_000);
+    doc.show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reg.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("すぐ戻ってきただけなら、確かめに行かない（行き来のたびに通信しない）", async () => {
+    const { reg, doc, pass } = setup();
+    doc.hide();
+    pass(30_000);
+    doc.show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reg.update).not.toHaveBeenCalled();
+  });
+
+  it("開きっぱなしでも、ときどき確かめる", async () => {
+    const { reg, pass } = setup();
+    pass(3_600_000);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(reg.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("裏にいるあいだは確かめない", async () => {
+    const { reg, doc, pass } = setup();
+    doc.hide();
+    pass(3_600_000);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(reg.update).not.toHaveBeenCalled();
+  });
+
+  it("確かめに行けなくても（圏外）、次の機会にまた確かめる", async () => {
+    const { reg, doc, pass } = setup();
+    reg.update.mockRejectedValueOnce(new Error("圏外"));
+    doc.hide(); pass(700_000); doc.show();
+    await vi.advanceTimersByTimeAsync(0);
+    doc.hide(); pass(700_000); doc.show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reg.update).toHaveBeenCalledTimes(2);
+  });
+
+  it("後片付けのあとは何もしない", async () => {
+    const { reg, doc, pass, off } = setup();
+    off();
+    doc.hide(); pass(700_000); doc.show();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(reg.update).not.toHaveBeenCalled();
   });
 });
