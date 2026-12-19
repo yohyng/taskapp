@@ -1,0 +1,63 @@
+name: タスク同期のサーバー側 SQL
+
+on:
+  pull_request:
+    paths:
+      - "docs/sql/task-sync-v1.sql"
+      - "docs/sql/task-sync-v1-uninstall.sql"
+      - "tests/sql/task-sync-setup.sql"
+      - "tests/sql/task-sync.spec.sql"
+      - "tests/sql/task-sync-concurrency.sh"
+      - ".github/workflows/task-sync-sql.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  task-sync-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["15", "17"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: ci-only-not-a-production-password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: 使い捨てDBに、いまの本番に近い表と認証ロールを用意
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/sql/task-sync-setup.sql
+      - name: 入れる（2回流しても同じになることも確かめる）
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 < docs/sql/task-sync-v1.sql
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 < docs/sql/task-sync-v1.sql
+      - name: 番号・欄ごとの書き込み・差分読み・照合・権限を確認
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 < tests/sql/task-sync.spec.sql
+      - name: 同時に書いたときの確定順・送り直し・鍵待ちを確認
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash tests/sql/task-sync-concurrency.sh
+      - name: 外してから入れ直せることを確認
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 < docs/sql/task-sync-v1-uninstall.sql
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "insert into public.tasks (id, title) values ('while-off', '外しているあいだの行')"
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 < docs/sql/task-sync-v1.sql
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "select task_test.assert((select count(*) from public.tasks where sync_id is null) = 0, '入れ直すと、外しているあいだの行にも番号が振られる')"
