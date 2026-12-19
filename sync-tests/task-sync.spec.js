@@ -40,6 +40,8 @@ export async function loadMetaFromSupabase() {
 export async function loadFromSupabase() {
   state().reads += 1;
   if (sessionStorage.getItem('test-read-fail') === '1') return null;
+  // 返事が来ないまま（スマホを裏に回している間に通信が切れた）
+  if (sessionStorage.getItem('test-read-hang') === '1') return new Promise(() => {});
   const remote = readRemote();
   return { absentColumns: [], tasks: remote.tasks.map((t) => ({ ...t })), categories: [], projectRules: {}, projectOrder: {}, inboxItems: remote.tray };
 }
@@ -179,6 +181,86 @@ test.describe("タスクの同期：取りこぼしの回収", () => {
 
     await expect(row(page, "b")).toHaveCount(0);
     await expect(row(page, "a")).toBeVisible();
+  });
+});
+
+test.describe("タスクの同期：読み直しが止まらない・見える", () => {
+  const syncLog = async (page) => {
+    if (!(await page.locator("[data-sync-log]").isVisible())) await page.locator('button[title="Settings"]').first().click();
+    return page.locator("[data-sync-log]");
+  };
+
+  test("画面に戻ったときの読み直しは、変わりが無くてもログに残る", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    await wake(page);
+    await expect(await syncLog(page)).toContainText("読み直し（画面に戻った）：変わりなし");
+  });
+
+  test("口が繋ぎ直したら読み直して、切れていた間の変更を拾う", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    // 口が切れていた間に向こうで直された（通知は来ない）。画面には戻っていない
+    await page.evaluate(() => window.__taskSync.handlers.onStatusChange("CLOSED"));
+    await setRemote(page, [{ ...a, title: "切れていた間に直した" }]);
+    await page.evaluate(() => window.__taskSync.handlers.onStatusChange("SUBSCRIBED"));
+    await expect(row(page, "a")).toContainText("切れていた間に直した");
+    await expect(await syncLog(page)).toContainText("読み直し（繋ぎ直した）：更新1");
+  });
+
+  test("戻った直後に繋ぎ直しても、間隔が明けてから読み直す（捨てない）", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    await page.evaluate(() => { window.__taskspacePullGapMs = 1500; });
+    // スマホの画面と同じ順。戻ったときに読み直し、そのあとで口が切れていたと分かり、
+    // 数秒して supabase-js が自分で繋ぎ直す。
+    await page.waitForTimeout(1600);
+    await wake(page);
+    await expect(await syncLog(page)).toContainText("読み直し（画面に戻った）：変わりなし");
+    await page.evaluate(() => window.__taskSync.handlers.onStatusChange("CLOSED"));
+    // 戻ったときの読み直しのあと、口が繋がるまでの間に向こうで直された
+    await setRemote(page, [{ ...a, title: "繋がるまでの間に直した" }]);
+    await page.evaluate(() => window.__taskSync.handlers.onStatusChange("SUBSCRIBED"));
+    await page.waitForTimeout(300);
+    await expect(row(page, "a")).toContainText("前");
+    await expect(row(page, "a")).toContainText("繋がるまでの間に直した", { timeout: 5000 });
+  });
+
+  test("読み込みが返ってこなくても、打ち切って次の読み直しができる", async ({ page }) => {
+    const a = task("a", "前");
+    await open(page, { local: [a], remote: [a] });
+    await page.evaluate(() => { window.__taskspacePullTimeoutMs = 300; sessionStorage.setItem("test-read-hang", "1"); });
+    await wake(page);
+    await expect(await syncLog(page)).toContainText("読み直しが0秒たっても返ってこないので打ち切りました（画面に戻った）");
+    // 通信が戻った。次の読み直しは止まっていない
+    await page.evaluate(() => sessionStorage.removeItem("test-read-hang"));
+    await setRemote(page, [{ ...a, title: "あとで入った" }]);
+    await wake(page);
+    await expect(row(page, "a")).toContainText("あとで入った");
+  });
+
+  test("起動の読み込みが返ってこなくても、打ち切って読み直し、送り始める", async ({ page }) => {
+    const a = task("a", "前");
+    await page.addInitScript(() => {
+      window.__taskspacePullTimeoutMs = 300;
+      sessionStorage.setItem("test-read-hang", "1");
+    });
+    await page.route("**/*", (route) =>
+      route.request().url().startsWith("http://127.0.0.1:4174/") ? route.continue() : route.abort());
+    await page.route(/\/src\/lib\/db\.js(?:\?.*)?$/, (route) =>
+      route.fulfill({ contentType: "application/javascript", body: dbModule }));
+    await page.addInitScript(({ STORAGE_KEY, REMOTE_KEY, a }) => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: [a], categories: [], projectRules: {}, projectOrder: {}, inboxItems: [] }));
+      sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: [{ ...a, title: "向こうの値" }], tray: [] }));
+      window.__taskSync = { reads: 0, writes: [], handlers: null, all: [], holdWrites: false, held: [] };
+      window.__taskspacePullGapMs = 0;
+    }, { STORAGE_KEY, REMOTE_KEY, a });
+    await page.goto("/sync-tests/task-fixture.html");
+    await page.waitForSelector("[data-daytask]");
+    await expect(await syncLog(page)).toContainText("Supabase読込が0秒たっても返ってこないので打ち切りました");
+    await page.evaluate(() => sessionStorage.removeItem("test-read-hang"));
+    await wake(page);
+    await expect(row(page, "a")).toContainText("向こうの値");
   });
 });
 

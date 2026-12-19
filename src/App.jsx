@@ -1,3 +1,4 @@
+/* global __APP_VERSION__ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
@@ -1876,7 +1877,7 @@ function App() {
   //   読み直し       … 取りこぼした変更を拾う。送信待ちは巻き戻さない
   // 端末に「前回揃った姿」の覚えがあれば、どちらも突き合わせで当てる。
   // 覚えが無い（初めて・キャッシュを消した）ときだけ、向こうを丸ごと採る。
-  function applyRemote(remote, { initial }) {
+  function applyRemote(remote, { initial, reason = "" }) {
     if (remote.tasks === undefined) return;
     const deletedTasks = getTombstoneSet(TOMBSTONE_TASKS_KEY);
     const remoteTaskIds = new Set((remote.tasks || []).map((t) => t.id));
@@ -1947,7 +1948,12 @@ function App() {
     if (got.updated.length) parts.push(`更新${got.updated.length}`);
     if (got.removed.length) parts.push(`削除${got.removed.length}`);
     if (got.kept.length) parts.push(`送信待ち${got.kept.length}は手元を優先`);
-    if (parts.length) addSyncLog(`🔄 ${initial ? "起動時の突き合わせ" : "読み直し"}：${parts.join("・")}`);
+    const label = initial ? "起動時の突き合わせ" : `読み直し（${reason}）`;
+    if (parts.length) addSyncLog(`🔄 ${label}：${parts.join("・")}`);
+    // 画面に戻った・繋ぎ直したときは、変わりが無くても残す。残さないと
+    // 「読み直して何も無かった」のか「読み直していない」のか、端末の上で見分けられない。
+    // （定期のぶんは10分ごとに並ぶだけなので残さない）
+    else if (!initial && reason !== "定期") addSyncLog(`🔄 ${label}：変わりなし`);
     if (got.heldRemovals.length) addSyncLog(`⚠ 向こうに無い行が${got.heldRemovals.length}件。読み損ないの恐れがあるので、消さずに残しました`);
   }
 
@@ -1972,25 +1978,43 @@ function App() {
   // ときどき。起動の読み込みが失敗していたときの、やり直しも兼ねる。
   const pullingRef = useRef(false);
   const lastPullRef = useRef(0);
+  // 起動の読み込み（まだ読めていない）以外は、前回から20秒はあける。
+  // 画面を行き来するたびに全件（930件）を読むと、置き場にも通信量にも重い。
+  // （試験では待ち時間を変えられるようにしてある）
+  const pullGap = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspacePullGapMs) ? window.__taskspacePullGapMs : 20_000);
+  // 読み込みが返ってこないときに打ち切るまで。スマホを裏に回している間に
+  // 通信が切れると、返事が来ないまま待ち続けることがある。打ち切らないと
+  // 「読み込み中」のまま次の読み直しがすべて素通りになり、開き直すまで何も入らない
+  // （起動の読み込みなら、送るほうも始まらない）。
+  const pullTimeout = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspacePullTimeoutMs) ? window.__taskspacePullTimeoutMs : 45_000);
   async function pullRemote(reason) {
     if (pullingRef.current) return;
-    // 起動の読み込み（まだ読めていない）以外は、前回から20秒はあける。
-    // 画面を行き来するたびに全件（930件）を読むと、置き場にも通信量にも重い。
-    // （試験では待ち時間を変えられるようにしてある）
-    const gap = typeof window !== "undefined" && Number.isFinite(window.__taskspacePullGapMs) ? window.__taskspacePullGapMs : 20_000;
-    if (supabaseReadyRef.current && Date.now() - lastPullRef.current < gap) return;
+    if (supabaseReadyRef.current && Date.now() - lastPullRef.current < pullGap()) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     pullingRef.current = true;
     try {
       const initial = !supabaseReadyRef.current;
-      const remote = await loadFromSupabase();
+      const limit = pullTimeout();
+      let timer = null;
+      const late = Symbol("late");
+      const remote = await Promise.race([
+        loadFromSupabase(),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(late), limit); }),
+      ]).finally(() => clearTimeout(timer));
       lastPullRef.current = Date.now();
+      if (remote === late) {
+        const secs = Math.round(limit / 1000);
+        addSyncLog(initial
+          ? `⚠ Supabase読込が${secs}秒たっても返ってこないので打ち切りました（手元で続けます。あとで読み直します）`
+          : `⚠ 読み直しが${secs}秒たっても返ってこないので打ち切りました（${reason}）`);
+        return;
+      }
       if (!remote) {
         addSyncLog(initial ? "⚠ Supabase読込失敗（手元で続けます。つながったら読み直します）" : `⚠ 読み直しできませんでした（${reason}）`);
         return;
       }
       if (initial) addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks || []).length}件 tray:${(remote.inboxItems || []).length}件`);
-      applyRemote(remote, { initial });
+      applyRemote(remote, { initial, reason });
       applyRemoteTray(remote, { initial });
       if (initial) {
         applyRemoteMeta(remote);
@@ -2003,6 +2027,20 @@ function App() {
   }
   const pullRemoteRef = useRef(pullRemote);
   pullRemoteRef.current = pullRemote;
+  // 間隔が明けしだい読み直す。読み込み中・間隔の内なら、明けるまで待ってから。
+  // （すぐ読む pullRemote は、間隔の内だと何もせずに戻る）
+  const pullSoonTimer = useRef(null);
+  function pullSoon(reason) {
+    clearTimeout(pullSoonTimer.current);
+    const wait = pullingRef.current ? 1000 : Math.max(0, lastPullRef.current + pullGap() - Date.now());
+    pullSoonTimer.current = setTimeout(() => {
+      if (pullingRef.current || Date.now() - lastPullRef.current < pullGap()) pullSoon(reason);
+      else pullRemoteRef.current(reason);
+    }, wait);
+  }
+  const pullSoonRef = useRef(pullSoon);
+  pullSoonRef.current = pullSoon;
+  useEffect(() => () => clearTimeout(pullSoonTimer.current), []);
 
   // On mount: load from Supabase and override local state
   useEffect(() => {
@@ -2199,8 +2237,15 @@ function App() {
       onStatusChange: (status, err) => {
         // 作り直したあとの古い口の知らせは捨てる
         if (!live()) return;
+        const before = realtimeStatusRef.current;
         setRealtimeStatus(status);
         realtimeStatusRef.current = status;
+        // 切れていた口が繋がり直した。切れていた間の変更は通知では来ないので、
+        // 読み直して拾う。画面に戻ったときの読み直しは、繋がる前に済んでいることが
+        // 多く（スマホだと繋がるまで数秒）、その間の変更は次の定期（10分後）まで入らない。
+        if (status === "SUBSCRIBED" && ["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(before) && supabaseReadyRef.current) {
+          pullSoonRef.current("繋ぎ直した");
+        }
         // 繋がった・切れたを残す。緑なのに何も来ない、を見分けるため。
         addSyncLog(`📡 受け取り口: ${status}${err ? ` (${err.message || err})` : ""}`);
       },
@@ -4964,13 +5009,14 @@ function App() {
                     )}
                     <div className="mt-2">
                       <div className="mb-1 flex items-center justify-between">
-                        <span className="text-[10px] text-neutral-600">同期ログ（最新5件）</span>
+                        {/* 画面写しだけで版が分かるよう、ここにも出す */}
+                        <span className="text-[10px] text-neutral-600">同期ログ（最新8件）· v{__APP_VERSION__}</span>
                         {syncLog.length > 0 && <button onClick={() => setSyncLog([])} className="text-[10px] text-neutral-600 hover:text-neutral-400">クリア</button>}
                       </div>
-                      <div className="rounded border border-white/[0.07] bg-black/30 p-1.5 font-mono">
+                      <div data-sync-log className="rounded border border-white/[0.07] bg-black/30 p-1.5 font-mono">
                         {syncLog.length === 0
                           ? <div className="text-[10px] leading-5 text-neutral-700">（まだログなし）</div>
-                          : syncLog.slice(0, 5).map((line, i) => (
+                          : syncLog.slice(0, 8).map((line, i) => (
                             <div key={i} className="text-[10px] leading-5 text-neutral-500">{line}</div>
                           ))
                         }
