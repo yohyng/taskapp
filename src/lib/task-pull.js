@@ -159,46 +159,6 @@ export function applyTaskEntries({
   };
 }
 
-const trayRank = (item) => (typeof item.sortOrder === "number" ? item.sortOrder : 999999);
-
-// 差分を TRAY に当てる。TRAY は行が小さく、並びは向こうの sort_order が持っているので、
-// 届いた行はそのまま採り、sort_order の順に並べ直す。
-// 何も変わらなければ、渡された配列をそのまま返す。
-export function applyTrayEntries({ local, entries, tombstones = new Set(), toTray = (row) => row }) {
-  let items = local;
-  const removedIds = [];
-  const upserted = [];
-  for (const entry of entries) {
-    if (entry.table !== "tray") continue;
-    if (isGone(entry)) {
-      if (items.some((item) => item.id === entry.id)) {
-        items = items.filter((item) => item.id !== entry.id);
-        removedIds.push(entry.id);
-      }
-      continue;
-    }
-    if (tombstones.has(entry.id)) continue;
-    const incoming = toTray(entry.row);
-    const at = items.findIndex((item) => item.id === incoming.id);
-    if (at !== -1 && JSON.stringify(items[at]) === JSON.stringify(incoming)) continue;
-    items = at === -1 ? [...items, incoming] : items.map((item, i) => (i === at ? incoming : item));
-    upserted.push(incoming.id);
-  }
-  if (upserted.length) items = items.slice().sort((a, b) => trayRank(a) - trayRank(b));
-  return { items, removedIds, upserted, changed: items !== local };
-}
-
-// 全件を読んだときの TRAY。届かなかった行のうち、向こうと揃っていたもの（known）は
-// 「向こうで消えた」とみなして外す。この端末で足してまだ送っていない行は残す。
-export function replaceTray({ local, remote, tombstones = new Set(), known = new Set() }) {
-  const incoming = remote.filter((item) => !tombstones.has(item.id));
-  const ids = new Set(incoming.map((item) => item.id));
-  const mine = local.filter((item) => !ids.has(item.id) && !known.has(item.id));
-  const items = [...incoming, ...mine];
-  const same = items.length === local.length && items.every((item, i) => JSON.stringify(item) === JSON.stringify(local[i]));
-  return { items: same ? local : items, changed: !same };
-}
-
 // --- 照合 ---
 // サーバーの taskspace_sync_digest と同じものを、手元の写しから作る。
 // 「id:番号」を id の順（文字コードの順）に並べ、カンマでつなぐ。

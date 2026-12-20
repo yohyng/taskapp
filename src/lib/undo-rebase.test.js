@@ -78,18 +78,18 @@ describe("その1手で動いた行だけを戻す", () => {
 });
 
 describe("状態まるごと", () => {
-  it("その1手で触っていない部分（TRAY・カテゴリ）は、今の姿を保つ", () => {
-    const before = { tasks: [r("a", "あ")], inboxItems: [], categories: [{ key: "W" }], projectRules: {} };
+  it("その1手で触っていない部分（ほかの行・カテゴリ）は、今の姿を保つ", () => {
+    const before = { tasks: [r("a", "あ")], categories: [{ key: "W" }], projectRules: {} };
     const after = { ...before, tasks: [r("a", "ああ")] };
-    const now = { ...after, inboxItems: [r("t", "iPad の TRAY")], categories: [{ key: "W" }, { key: "N" }] };
+    const now = { ...after, tasks: [...after.tasks, r("t", "iPad で足した行")], categories: [{ key: "W" }, { key: "N" }] };
     const got = shiftState(after, before, now);
     expect(got.tasks[0].title).toBe("あ");
-    expect(ids(got.inboxItems)).toEqual(["t"]);
+    expect(ids(got.tasks)).toEqual(["a", "t"]);
     expect(got.categories).toHaveLength(2);
   });
 
   it("その1手で変えた設定は戻る", () => {
-    const before = { tasks: [], inboxItems: [], categories: [], projectRules: {} };
+    const before = { tasks: [], categories: [], projectRules: {} };
     const after = { ...before, projectRules: { "W::P": { recurrence: "weekly" } } };
     expect(shiftState(after, before, after).projectRules).toEqual({});
   });

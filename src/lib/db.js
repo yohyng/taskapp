@@ -197,16 +197,6 @@ function rowsToProjectRules(rows) {
   return rules
 }
 
-function trayToRow(item, index) {
-  return {
-    id: item.id,
-    title: item.title,
-    source: item.source ?? '',
-    sort_order: item.sortOrder ?? index,
-    created_at: item.createdAt ?? '',
-  }
-}
-
 export function rowToTray(r) {
   return { id: r.id, title: r.title, source: r.source, createdAt: r.created_at, sortOrder: r.sort_order ?? null }
 }
@@ -425,8 +415,9 @@ export async function loadFromSupabase() {
 
 // --- Supabase save (upsert everything) ---
 
-// 送るのはタスクと TRAY だけ。「繰り返しの予定」とその色は読むだけなので送らない。
-export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], deletedTrayIds = [] }) {
+// 送るのはタスクだけ。「繰り返しの予定」とその色は読むだけなので送らない。
+// （TRAY の下書きは外した。残っている行は deleteTrayRows で片づける）
+export async function saveToSupabase({ tasks, deletedTaskIds = [] }) {
   if (!isSupabaseEnabled) return
   try {
     // 一度に何本も投げると、弱い回線では「どれか」が落ちる（落ちる先は毎回変わる）。
@@ -434,8 +425,7 @@ export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], d
     // 中身が無いものは、そもそも投げない。
     const results = []
     results.push(tasks.length ? await upsertTasksTolerantly(() => tasks.map(taskToRow)) : { error: null })
-    results.push(await upsertChunked('tray_items', inboxItems.map(trayToRow), 'id'))
-    const labels = ['tasks', 'tray_items']
+    const labels = ['tasks']
     const errors = []
     results.forEach((r, i) => { if (r.error) { console.error(`[db] save error (${labels[i]})`, r.error); errors.push(`${labels[i]}: ${r.error.message}`) } })
     // 消す側の失敗を黙って捨てない。消えていないのに消したつもりでいると、
@@ -444,12 +434,6 @@ export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], d
       for (const part of chunk(deletedTaskIds, UPSERT_CHUNK)) {
         const { error } = await supabase.from('tasks').delete().in('id', part)
         if (error) { console.error('[db] delete error (tasks)', error); errors.push(`tasks削除: ${error.message}`); break }
-      }
-    }
-    if (deletedTrayIds.length) {
-      for (const part of chunk(deletedTrayIds, UPSERT_CHUNK)) {
-        const { error } = await supabase.from('tray_items').delete().in('id', part)
-        if (error) { console.error('[db] delete error (tray_items)', error); errors.push(`tray_items削除: ${error.message}`); break }
       }
     }
     return errors.length ? errors.join(' / ') : null
@@ -466,10 +450,24 @@ export async function deleteTask(id) {
   await supabase.from('tasks').delete().eq('id', id)
 }
 
-export async function deleteTrayItem(id) {
-  if (!isSupabaseEnabled) return
-  await supabase.from('tray_items').delete().eq('id', id)
+// TRAY の下書き（tray_items）を、向こうから消す。だめだったときは、わけを返す
+// （呼び出し側は印を残して、あとでやり直す）。もう無い行を名指ししても、失敗にはならない。
+export async function deleteTrayRows(ids) {
+  if (!isSupabaseEnabled || !ids.length) return null
+  try {
+    for (const part of chunk(ids, UPSERT_CHUNK)) {
+      const { error } = await supabase.from('tray_items').delete().in('id', part)
+      if (error) { console.error('[db] delete error (tray_items)', error); return error.message || String(error) }
+    }
+    return null
+  } catch (err) {
+    console.error('[db] deleteTrayRows exception', err)
+    return String(err)
+  }
 }
+
+// 向こう（Supabase）とやりとりする端末か。使わない端末は、手元だけで動く。
+export const serverSyncOn = isSupabaseEnabled
 
 // 繰り返しの予定は、編集画面で足す・直す・消すたびに、その1件だけを送る。
 // どちらも、だめだったときはエラーを返す（呼び出し側が手元を元に戻す）。
@@ -538,15 +536,6 @@ async function upsertTasksTolerantly(rowsOf) {
   return { error: null }
 }
 
-async function upsertChunked(table, rows, onConflict) {
-  if (!rows?.length) return { error: null }
-  for (const part of chunk(rows, UPSERT_CHUNK)) {
-    const result = await supabase.from(table).upsert(part, { onConflict })
-    if (result.error) return result
-  }
-  return { error: null }
-}
-
 export async function upsertTaskRow(task) {
   if (!isSupabaseEnabled) return null
   const { error } = await upsertTasksTolerantly(() => taskToRow(task))
@@ -554,12 +543,6 @@ export async function upsertTaskRow(task) {
   return error
 }
 
-export async function upsertTrayRow(item, index = 0) {
-  if (!isSupabaseEnabled) return null
-  const { error } = await supabase.from('tray_items').upsert(trayToRow(item, index), { onConflict: 'id' })
-  if (error) console.error('[db] upsertTrayRow error', error, trayToRow(item, index))
-  return error
-}
 
 // --- Realtime subscription ---
 

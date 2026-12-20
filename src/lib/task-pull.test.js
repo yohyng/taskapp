@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  collapsePages, isPullPage, isGone, applyTaskEntries, applyTrayEntries, replaceTray,
+  collapsePages, isPullPage, isGone, applyTaskEntries,
   compareByCodePoint, digestText, sha256Hex, matchesDigest, hasPending,
   mergeEntries, carryAfterFull, durableCursor,
 } from "./task-pull.js";
@@ -196,47 +196,6 @@ describe("送信待ちで当てられなかったぶんを持ち越す", () => {
     expect(durableCursor(20, [entry("a", "A", 12), entry("b", "B", 15)])).toBe(11);
     // 「消えた」の持ち越し（番号 0）があるうちは、次に開いたとき全件を読ませる
     expect(durableCursor(20, [gone("a", 0)])).toBe(0);
-  });
-});
-
-describe("差分を TRAY に当てる", () => {
-  const toTray = (row) => ({ id: row.id, title: row.title, sortOrder: row.sort_order ?? null });
-  const entries = (list) => collapsePages([page({ ...list, next_cursor: 99, head: 99 })]).entries;
-  const local = [{ id: "r1", title: "一", sortOrder: 0 }, { id: "r2", title: "二", sortOrder: 1 }];
-
-  it("直された行は入れ替え、足された行は sort_order の位置に入る", () => {
-    const got = applyTrayEntries({
-      local, toTray,
-      entries: entries({ tray: [{ id: "r2", title: "二改", sort_order: 1, sync_id: 5 }, { id: "r0", title: "先頭", sort_order: -1, sync_id: 6 }] }),
-    });
-    expect(got.items.map((i) => i.title)).toEqual(["先頭", "一", "二改"]);
-    expect(got.changed).toBe(true);
-  });
-
-  it("消えた行は外す。自分が消した行は戻さない", () => {
-    const got = applyTrayEntries({
-      local, toTray, tombstones: new Set(["r9"]),
-      entries: entries({ tray: [{ id: "r9", title: "消したはず", sort_order: 5, sync_id: 5 }], deleted: [{ table: "tray_items", id: "r1", sync_id: 6 }] }),
-    });
-    expect(got.items.map((i) => i.id)).toEqual(["r2"]);
-    expect(got.removedIds).toEqual(["r1"]);
-  });
-
-  it("同じ中身が届いただけなら、配列をそのまま返す", () => {
-    const got = applyTrayEntries({ local, toTray, entries: entries({ tray: [{ id: "r1", title: "一", sort_order: 0, sync_id: 5 }] }) });
-    expect(got.items).toBe(local);
-    expect(got.changed).toBe(false);
-  });
-
-  it("全件を読んだとき：向こうに無い行は、揃っていたものだけ外す（足したばかりの行は残す）", () => {
-    const mine = { id: "new", title: "いま足した", sortOrder: 2 };
-    const got = replaceTray({
-      local: [...local, mine],
-      remote: [{ id: "r2", title: "二", sortOrder: 0 }],
-      known: new Set(["r1", "r2"]),
-    });
-    expect(got.items.map((i) => i.id)).toEqual(["r2", "new"]);
-    expect(replaceTray({ local, remote: local, known: new Set(["r1", "r2"]) }).items).toBe(local);
   });
 });
 

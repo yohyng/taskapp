@@ -148,9 +148,9 @@ export async function loadFromSupabase() {
   return { absentColumns: [], tasks: remote.tasks.map((t) => ({ ...t })), categories: [], projectRules: { ...remote.rules }, inboxItems: remote.tray };
 }
 
-export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], deletedTrayIds = [] }) {
+export async function saveToSupabase({ tasks, deletedTaskIds = [] }) {
   const s = state();
-  s.writes.push({ tasks: tasks.map((t) => ({ id: t.id, title: t.title, orderKey: t.orderKey ?? null })), deletedTaskIds: [...deletedTaskIds], tray: inboxItems.map((i) => i.id), deletedTrayIds: [...deletedTrayIds] });
+  s.writes.push({ tasks: tasks.map((t) => ({ id: t.id, title: t.title, orderKey: t.orderKey ?? null })), deletedTaskIds: [...deletedTaskIds] });
   if (sessionStorage.getItem('test-write-fail') === '1') return 'tasks: TypeError: Load failed';
   if (s.holdWrites) await new Promise((resolve) => s.held.push(resolve));
   const remote = readRemote();
@@ -158,13 +158,23 @@ export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], d
   for (const t of tasks) byId.set(t.id, { ...t });
   for (const id of deletedTaskIds) byId.delete(id);
   remote.tasks = [...byId.values()];
-  const trayById = new Map(remote.tray.map((t) => [t.id, t]));
-  for (const i of inboxItems) trayById.set(i.id, { ...i });
-  for (const id of deletedTrayIds) trayById.delete(id);
-  remote.tray = [...trayById.values()];
   writeRemote(remote);
   return null;
 }
+
+// TRAY の下書きを向こうから消す。消した時点で、同じ id のタスクが向こうにあったかも記録する。
+export async function deleteTrayRows(ids) {
+  const s = state();
+  const remote = readRemote();
+  const have = new Set(remote.tasks.map((t) => t.id));
+  s.trayDeletes = [...(s.trayDeletes || []), { ids: [...ids], tasksThere: ids.filter((id) => have.has(id)) }];
+  if (sessionStorage.getItem('test-tray-delete-fail') === '1') return 'TypeError: Load failed';
+  const drop = new Set(ids);
+  remote.tray = remote.tray.filter((item) => !drop.has(item.id));
+  writeRemote(remote);
+  return null;
+}
+export const serverSyncOn = true;
 
 export function subscribeRealtime(handlers) {
   state().handlers = handlers;
@@ -176,20 +186,17 @@ export function subscribeRealtime(handlers) {
 export async function accountInfo() { return { enabled: true, email: 'test@example.invalid', userId: 'u', ref: 'test' }; }
 // 本物は列の名前を直す。ここでは、サーバーが付けた番号と印だけを外す。
 export function rowToTask(row) { const { sync_id, deleted_at, ...rest } = row; return rest; }
-export function rowToTray(row) { const { sync_id, deleted_at, ...rest } = row; return rest; }
 export function getMissingOptionalColumns() { return []; }
 export function columnSupported() { return sessionStorage.getItem('test-no-order-key') !== '1'; }
 export function optionalColumnsSql() { return ''; }
 export function fieldsForColumns(cols) { return [...(cols || [])]; }
 export async function deleteTask() { return null; }
-export async function deleteTrayItem() { return null; }
 export async function upsertTaskRow(t) {
   const remote = readRemote();
   remote.tasks = [...remote.tasks.filter((x) => x.id !== t.id), { ...t }];
   writeRemote(remote);
   return null;
 }
-export async function upsertTrayRow() { return null; }
 export async function loadSettings() { return {}; }
 export async function saveSetting() { return null; }
 
@@ -209,22 +216,22 @@ export function subscribeOutline() { return () => {}; }
 export function supabaseReady() { return false; }
 `;
 
-async function open(page, { local, remote, seed = true, rules = {}, categories = [] } = {}) {
+async function open(page, { local, remote, seed = true, rules = {}, categories = [], tray = [] } = {}) {
   await page.route("**/*", (route) =>
     route.request().url().startsWith("http://127.0.0.1:4174/") ? route.continue() : route.abort());
   await page.route(/\/src\/lib\/db\.js(?:\?.*)?$/, (route) =>
     route.fulfill({ contentType: "application/javascript", body: dbModule }));
-  await page.addInitScript(({ STORAGE_KEY, REMOTE_KEY, local, remote, seed, rules, categories }) => {
+  await page.addInitScript(({ STORAGE_KEY, REMOTE_KEY, local, remote, seed, rules, categories, tray }) => {
     // 再読み込みで初期値を入れ直すと、閉じて開き直す試験にならない
     if (seed && !sessionStorage.getItem("test-task-seeded")) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: local, categories, projectRules: rules, inboxItems: [] }));
-      sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: remote, tray: [], rules }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: local, categories, projectRules: rules }));
+      sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: remote, tray, rules }));
       sessionStorage.setItem("test-task-seeded", "1");
     }
     window.__taskSync = { reads: 0, writes: [], handlers: null, all: [], holdWrites: false, held: [] };
     // 読み直しの間隔（本番は20秒）。試験では待たずに確かめる。
     window.__taskspacePullGapMs = 0;
-  }, { STORAGE_KEY, REMOTE_KEY, local, remote, seed, rules, categories });
+  }, { STORAGE_KEY, REMOTE_KEY, local, remote, seed, rules, categories, tray });
   await page.goto("/sync-tests/task-fixture.html");
   await page.waitForSelector("[data-daytask]");
   // 起動の読み込みが済むまで待つ
@@ -363,7 +370,7 @@ test.describe("タスクの同期：読み直しが止まらない・見える",
     await page.route(/\/src\/lib\/db\.js(?:\?.*)?$/, (route) =>
       route.fulfill({ contentType: "application/javascript", body: dbModule }));
     await page.addInitScript(({ STORAGE_KEY, REMOTE_KEY, a }) => {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: [a], categories: [], projectRules: {}, inboxItems: [] }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: [a], categories: [], projectRules: {} }));
       sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: [{ ...a, title: "向こうの値" }], tray: [] }));
       window.__taskSync = { reads: 0, writes: [], handlers: null, all: [], holdWrites: false, held: [] };
       window.__taskspacePullGapMs = 0;
@@ -490,15 +497,6 @@ test.describe("タスクの同期：差分読み（段 2）", () => {
     await expect.poll(() => page.evaluate(() => window.__taskSync.reads)).toBeGreaterThan(0);
   };
   const cursors = (page) => page.evaluate(() => window.__taskSync.cursors || []);
-  const localTray = async (page) => (await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), STORAGE_KEY)).inboxItems || [];
-  const remoteTray = (page) => page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).tray, REMOTE_KEY);
-  const setRemoteTray = (page, tray) => page.evaluate(({ key, tray }) => {
-    const remote = JSON.parse(sessionStorage.getItem(key));
-    remote.tray = tray;
-    sessionStorage.setItem(key, JSON.stringify(remote));
-  }, { key: REMOTE_KEY, tray });
-  const trayItem = (id, title, sortOrder = 0) => ({ id, title, source: "Local Tray", createdAt: today(), sortOrder });
-  const titles = (items) => items.map((i) => i.title).sort();
 
   test("開き直したときは、前回の続きだけを読む（全件を読み直さない）", async ({ page }) => {
     const rows = [task("a", "A"), task("b", "B"), task("c", "C")];
@@ -666,7 +664,7 @@ test.describe("タスクの同期：差分読み（段 2）", () => {
     const rows = Array.from({ length: 6 }, (_, i) => task(`r${i}`, `行${i}`));
     await page.addInitScript(() => { window.__taskspaceVerifyMs = 300; });
     await open(page, { local: rows, remote: rows });
-    await expect(await openLog(page)).toContainText("照合：向こうと一致（task 6件・tray 0件）");
+    await expect(await openLog(page)).toContainText("照合：向こうと一致（task 6件）");
     await page.waitForTimeout(STORE_SETTLE);
     // SQL エディタで直に消した、など。通し番号の列には何も残らない
     await page.evaluate((key) => {
@@ -708,74 +706,6 @@ test.describe("タスクの同期：差分読み（段 2）", () => {
     expect(await page.evaluate(() => window.__taskSync.writes.flatMap((w) => w.tasks.map((t) => t.id)))).toEqual([]);
   });
 
-  test("TRAY：向こうで足された・消えた行が、続きの読み直しで入る（送り返さない）", async ({ page }) => {
-    const a = task("a", "A");
-    await open(page, { local: [a], remote: [a] });
-    await page.waitForTimeout(600);
-    await setRemoteTray(page, [trayItem("t1", "向こうで足した")]);
-    await nudge(page);
-    await expect.poll(async () => titles(await localTray(page))).toEqual(["向こうで足した"]);
-    await setRemoteTray(page, [trayItem("t2", "もう1つ")]);
-    await nudge(page);
-    await expect.poll(async () => titles(await localTray(page))).toEqual(["もう1つ"]);
-    await page.waitForTimeout(2200);
-    expect(await page.evaluate(() => window.__taskSync.writes.flatMap((w) => [...w.tray, ...w.deletedTrayIds]))).toEqual([]);
-  });
-
-  test("TRAY：送れていない変更があるあいだは手元を保ち、送り終えてから向こうのぶんを入れる", async ({ page }) => {
-    const a = task("a", "A");
-    const t1 = trayItem("t1", "一つめ", 0);
-    const t2 = trayItem("t2", "二つめ", 1);
-    await open(page, { local: [a], remote: [a] });
-    await page.waitForTimeout(600);
-    await setRemoteTray(page, [t1, t2]);
-    await nudge(page);
-    await expect.poll(async () => titles(await localTray(page))).toEqual(["一つめ", "二つめ"]);
-    await page.waitForTimeout(2200);
-
-    // 通信が落ちている間に、TRAY の1行をタスクにした（TRAY からは消え、残りの並びが変わる）
-    await page.evaluate(() => sessionStorage.setItem("test-write-fail", "1"));
-    await page.locator('[data-tray-id="t1"]').first().dblclick();
-    await expect.poll(async () => titles(await localTray(page))).toEqual(["二つめ"]);
-    // そのあいだに、別の端末が TRAY に足した
-    await setRemoteTray(page, [t1, t2, trayItem("t3", "向こうで足した", 2)]);
-    await nudge(page);
-    await page.waitForTimeout(900);
-    expect(titles(await localTray(page))).toEqual(["二つめ"]);
-
-    // 送れるようになった。こちらの変更が向こうへ行き、待たせていた向こうの行も入る
-    await page.evaluate(() => sessionStorage.removeItem("test-write-fail"));
-    await expect.poll(async () => titles(await localTray(page)), { timeout: 25000 }).toEqual(["二つめ", "向こうで足した"]);
-    await expect.poll(async () => titles(await remoteTray(page)), { timeout: 25000 }).toEqual(["二つめ", "向こうで足した"]);
-    // 落ち着いたあとは、送り合いにならない
-    await page.waitForTimeout(2500);
-    const sent = await page.evaluate(() => window.__taskSync.writes.filter((w) => w.tray.length).length);
-    await page.waitForTimeout(2500);
-    expect(await page.evaluate(() => window.__taskSync.writes.filter((w) => w.tray.length).length)).toBe(sent);
-  });
-
-  test("TRAY：開き直したとき、向こうの形に揃い、送れていなかった行は残って送られる", async ({ page }) => {
-    const a = task("a", "A");
-    await open(page, { local: [a], remote: [a] });
-    await page.waitForTimeout(600);
-    await setRemoteTray(page, [trayItem("t1", "前からある")]);
-    await nudge(page);
-    await expect.poll(async () => titles(await localTray(page))).toEqual(["前からある"]);
-    await page.waitForTimeout(STORE_SETTLE);
-
-    // 閉じている間に：向こうで t1 が消えて t2 が足された。この端末には、送れていない行が残っている
-    await setRemoteTray(page, [trayItem("t2", "閉じている間に足された")]);
-    await page.evaluate(({ key, mine }) => {
-      const state = JSON.parse(localStorage.getItem(key));
-      state.inboxItems = [mine, ...state.inboxItems];
-      localStorage.setItem(key, JSON.stringify(state));
-    }, { key: STORAGE_KEY, mine: { id: "m", title: "送れていなかった", source: "Local Tray", createdAt: today() } });
-    await reopen(page);
-    await expect.poll(async () => titles(await localTray(page))).toEqual(["送れていなかった", "閉じている間に足された"]);
-    await expect.poll(async () => titles(await remoteTray(page)), { timeout: 8000 }).toEqual(["送れていなかった", "閉じている間に足された"]);
-    expect((await cursors(page))[0]).toBeGreaterThan(0);
-  });
-
   test("写しを残せない端末（IndexedDB が使えない）でも、開くたびに全件を読んで動く", async ({ page }) => {
     const a = task("a", "前");
     await page.addInitScript(() => {
@@ -792,6 +722,194 @@ test.describe("タスクの同期：差分読み（段 2）", () => {
     await expect(row(page, "a")).toContainText("閉じている間に直した");
     expect((await cursors(page))[0]).toBe(0);
     await expect(await openLog(page)).toContainText("この端末に写しを残せません");
+  });
+});
+
+// TRAY の下書き（tray_items）の仕組みは外した。向こうに残っている行は、同じ id のふつうのタスクに変え、
+// そのタスクが向こうに着いてから、もとの行を消す。
+test.describe("タスクの同期：TRAY の下書きを片づける", () => {
+  const STORE_SETTLE = 1500;
+  const draft = (id, title, sortOrder = 0) => ({ id, title, source: "Local Tray", createdAt: today(), sortOrder });
+  const openLog = async (page) => {
+    if (!(await page.locator("[data-sync-log]").isVisible())) await page.locator('button[title="Settings"]').first().click();
+    return page.locator("[data-sync-log]");
+  };
+  const reopen = async (page) => {
+    await page.reload();
+    await page.waitForSelector("[data-daytask]");
+    await expect.poll(() => page.evaluate(() => window.__taskSync.reads)).toBeGreaterThan(0);
+  };
+  const cursors = (page) => page.evaluate(() => window.__taskSync.cursors || []);
+  const localTasks = async (page) => (await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), STORAGE_KEY)).tasks || [];
+  const remoteTray = (page) => page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).tray, REMOTE_KEY);
+  const setRemoteTray = (page, tray) => page.evaluate(({ key, tray }) => {
+    const remote = JSON.parse(sessionStorage.getItem(key));
+    remote.tray = tray;
+    sessionStorage.setItem(key, JSON.stringify(remote));
+  }, { key: REMOTE_KEY, tray });
+  const trayDeletes = (page) => page.evaluate(() => window.__taskSync.trayDeletes || []);
+  const pick = (list, id) => list.find((t) => t.id === id);
+
+  test("向こうに残っている下書きは、同じ id のタスクになり、タスクが向こうに着いてから下書きが消える", async ({ page }) => {
+    const a = task("a", "A");
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "下書き1"), draft("d2", "下書き2", 1)] });
+    await expect.poll(async () => (await remoteTasks(page)).map((t) => t.id).sort(), { timeout: 8000 }).toEqual(["a", "d1", "d2"]);
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
+    const made = pick(await remoteTasks(page), "d1");
+    expect(made.title).toBe("下書き1");
+    // どこにも置いていないタスク（TRAY に出る）
+    expect([made.scheduledDate, made.thisWeek, made.today, made.parentId, made.pageId]).toEqual(["", false, false, null, null]);
+    await expect(page.locator('[data-task-id="d1"]').first()).toContainText("下書き1");
+    // 下書きを消したのは、タスクが向こうに入ったあと
+    const deletes = await trayDeletes(page);
+    expect(deletes.length).toBeGreaterThan(0);
+    for (const d of deletes) expect(d.tasksThere).toEqual(d.ids);
+    const log = await openLog(page);
+    await expect(log).toContainText("TRAY の下書き 2件を、ふつうのタスクに変えました");
+    await expect(log).toContainText("TRAY の下書き 2件を片づけました");
+
+    // 開き直しても、増えない・送り直さない
+    await page.waitForTimeout(STORE_SETTLE);
+    await reopen(page);
+    await page.waitForTimeout(2500);
+    expect((await localTasks(page)).map((t) => t.id).sort()).toEqual(["a", "d1", "d2"]);
+    expect(await page.evaluate(() => window.__taskSync.writes.flatMap((w) => [...w.tasks.map((t) => t.id), ...w.deletedTaskIds]))).toEqual([]);
+    expect(await trayDeletes(page)).toEqual([]);
+  });
+
+  test("変えたタスクを送れないあいだは、下書きを消さない", async ({ page }) => {
+    const a = task("a", "A");
+    await page.addInitScript(() => { if (!sessionStorage.getItem("test-task-seeded")) sessionStorage.setItem("test-write-fail", "1"); });
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "下書き1")] });
+    await expect.poll(async () => (await localTasks(page)).map((t) => t.id).sort()).toEqual(["a", "d1"]);
+    await page.waitForTimeout(2500);
+    expect((await remoteTray(page)).map((i) => i.id)).toEqual(["d1"]);
+    expect(await trayDeletes(page)).toEqual([]);
+
+    await page.evaluate(() => sessionStorage.removeItem("test-write-fail"));
+    await expect.poll(async () => (await remoteTasks(page)).map((t) => t.id).sort(), { timeout: 25000 }).toEqual(["a", "d1"]);
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
+  });
+
+  test("ほかの端末がもう変えて直していたら、そちらを採る（作り直さない・上書きしない）", async ({ page }) => {
+    const a = task("a", "A");
+    const done = { ...task("d1", "ほかの端末で直した題"), scheduledDate: today() };
+    await open(page, { local: [a], remote: [a, done], tray: [draft("d1", "もとの題")] });
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
+    await expect(row(page, "d1")).toContainText("ほかの端末で直した題");
+    await page.waitForTimeout(2500);
+    expect(pick(await remoteTasks(page), "d1").title).toBe("ほかの端末で直した題");
+    expect(await page.evaluate(() => window.__taskSync.writes.flatMap((w) => w.tasks.map((t) => t.id)))).toEqual([]);
+  });
+
+  test("続きから開いた端末（全件を読まない）でも、写しに残っている下書きを変える", async ({ page }) => {
+    const a = task("a", "A");
+    // 1回目：送れないまま閉じる。写しには下書きが残り、手元のタスクは無かったことにする（＝まだ変えていない端末）
+    await page.addInitScript(() => {
+      // 照合でも拾い直すので、ここでは止めておく（開いた直後の読み直しだけで変わることを見る）
+      window.__taskspaceVerifyMs = 600000;
+      if (!sessionStorage.getItem("test-task-seeded")) sessionStorage.setItem("test-write-fail", "1");
+    });
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "下書き1")] });
+    await expect.poll(async () => (await localTasks(page)).map((t) => t.id).sort()).toEqual(["a", "d1"]);
+    await page.waitForTimeout(STORE_SETTLE);
+    await page.evaluate((key) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.tasks = state.tasks.filter((t) => t.id !== "d1");
+      localStorage.setItem(key, JSON.stringify(state));
+      sessionStorage.removeItem("test-write-fail");
+    }, STORAGE_KEY);
+    await reopen(page);
+    expect((await cursors(page))[0]).toBeGreaterThan(0);
+    await expect.poll(async () => (await remoteTasks(page)).map((t) => t.id).sort(), { timeout: 8000 }).toEqual(["a", "d1"]);
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
+    expect(pick(await remoteTasks(page), "d1").title).toBe("下書き1");
+  });
+
+  test("変えたタスクを送る前に消したら、作り直さずに下書きも片づける", async ({ page }) => {
+    const a = task("a", "A");
+    await page.addInitScript(() => { if (!sessionStorage.getItem("test-task-seeded")) sessionStorage.setItem("test-write-fail", "1"); });
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "すぐ消す下書き")] });
+    const made = page.locator('[data-task-id="d1"]').first();
+    await expect(made).toContainText("すぐ消す下書き");
+    await made.hover();
+    await made.locator("span[data-block-grip]").click();
+    await page.locator("[data-block-menu]").getByText("削除", { exact: true }).click();
+    await expect(page.locator('[data-task-id="d1"]')).toHaveCount(0);
+
+    await page.evaluate(() => sessionStorage.removeItem("test-write-fail"));
+    await expect.poll(() => remoteTray(page), { timeout: 25000 }).toEqual([]);
+    // 読み直しても、開き直しても、戻ってこない
+    await wake(page);
+    await page.waitForTimeout(STORE_SETTLE);
+    await reopen(page);
+    await page.waitForTimeout(2500);
+    expect((await localTasks(page)).map((t) => t.id)).toEqual(["a"]);
+    expect((await remoteTasks(page)).map((t) => t.id)).toEqual(["a"]);
+  });
+
+  test("向こうを読める前に消したタスクも、全件を読んだあとで作り直さない", async ({ page }) => {
+    const a = task("a", "A");
+    // 写しを残せない端末（開くたびに全件を読む）。全件読みは、向こうに無い行の「消した印」をその場で片づける
+    await page.addInitScript(() => {
+      const real = indexedDB.open.bind(indexedDB);
+      indexedDB.open = (name, ...rest) => {
+        if (name !== "taskspace-sync") return real(name, ...rest);
+        throw new DOMException("使えません", "SecurityError");
+      };
+      if (!sessionStorage.getItem("test-task-seeded")) sessionStorage.setItem("test-write-fail", "1");
+    });
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "読める前に消す")] });
+    await expect.poll(async () => (await localTasks(page)).map((t) => t.id).sort()).toEqual(["a", "d1"]);
+    // 閉じて、通信が無いまま開く。変えたタスクは手元にだけある
+    await page.evaluate(() => sessionStorage.setItem("test-read-fail", "1"));
+    await reopen(page);
+    const made = page.locator('[data-task-id="d1"]').first();
+    await expect(made).toContainText("読める前に消す");
+    await made.hover();
+    await made.locator("span[data-block-grip]").click();
+    await page.locator("[data-block-menu]").getByText("削除", { exact: true }).click();
+    await expect(page.locator('[data-task-id="d1"]')).toHaveCount(0);
+
+    await page.evaluate(() => { sessionStorage.removeItem("test-read-fail"); sessionStorage.removeItem("test-write-fail"); });
+    await wake(page);
+    await expect.poll(() => remoteTray(page), { timeout: 25000 }).toEqual([]);
+    await page.waitForTimeout(2500);
+    expect((await localTasks(page)).map((t) => t.id)).toEqual(["a"]);
+    expect((await remoteTasks(page)).map((t) => t.id)).toEqual(["a"]);
+  });
+
+  test("下書きを消せなかったら、あとでやり直す（タスクは増えない）", async ({ page }) => {
+    const a = task("a", "A");
+    await page.addInitScript(() => { if (!sessionStorage.getItem("test-task-seeded")) sessionStorage.setItem("test-tray-delete-fail", "1"); });
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "下書き1")] });
+    await expect.poll(async () => (await remoteTasks(page)).map((t) => t.id).sort(), { timeout: 8000 }).toEqual(["a", "d1"]);
+    await expect.poll(async () => (await trayDeletes(page)).length, { timeout: 8000 }).toBeGreaterThan(0);
+    expect((await remoteTray(page)).map((i) => i.id)).toEqual(["d1"]);
+    await expect(await openLog(page)).toContainText("TRAY の下書きを向こうから消せませんでした");
+
+    await page.evaluate(() => sessionStorage.removeItem("test-tray-delete-fail"));
+    await wake(page);
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
+    expect((await remoteTasks(page)).map((t) => t.id).sort()).toEqual(["a", "d1"]);
+  });
+
+  test("古い版の端末があとから足した下書きも、届いたらタスクに変える", async ({ page }) => {
+    const a = task("a", "A");
+    await open(page, { local: [a], remote: [a] });
+    await page.waitForTimeout(600);
+    await setRemoteTray(page, [draft("late", "あとから来た下書き")]);
+    await nudge(page);
+    await expect.poll(async () => (await remoteTasks(page)).map((t) => t.id).sort(), { timeout: 8000 }).toEqual(["a", "late"]);
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
+  });
+
+  test("差分読みの関数が無い（全件読みで続ける）ときも、下書きを変える", async ({ page }) => {
+    const a = task("a", "A");
+    await page.addInitScript(() => sessionStorage.setItem("test-no-rpc", "1"));
+    await open(page, { local: [a], remote: [a], tray: [draft("d1", "下書き1")] });
+    await expect.poll(async () => (await remoteTasks(page)).map((t) => t.id).sort(), { timeout: 8000 }).toEqual(["a", "d1"]);
+    await expect.poll(() => remoteTray(page), { timeout: 8000 }).toEqual([]);
   });
 });
 

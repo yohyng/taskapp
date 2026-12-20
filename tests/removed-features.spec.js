@@ -130,3 +130,65 @@ test.describe("プロジェクトと分類を外したあと", () => {
     expect([after.category, after.project, after.scheduledDate]).toEqual(["", "", todayKey()]);
   });
 });
+
+// TRAY の下書き（題だけの行。7days から外したタスクが、これに作り直されていた）は外した。
+test.describe("外した機能：TRAY の下書き", () => {
+  const stored = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "{}"), STORAGE_KEY);
+
+  test("残っていた下書きは、同じ id のふつうのタスクになって TRAY に出る", async ({ page, seed }) => {
+    await seed({ inboxItems: [
+      { id: "draft-1", title: "むかしの下書き", source: "Local Tray", createdAt: todayKey() },
+      { id: "draft-2", title: "  ", source: "Local Tray", createdAt: todayKey() },
+    ] });
+    await expect(block(page, "draft-1")).toContainText("むかしの下書き");
+    await expect(page.locator("[data-tray-id]")).toHaveCount(0);
+    const made = await storedTask(page, "draft-1");
+    expect([made.title, made.plain, made.scheduledDate, made.parentId]).toEqual(["むかしの下書き", true, "", null]);
+    // 題が空の下書きは、タスクにしない
+    expect(await storedTask(page, "draft-2")).toBe(null);
+    // 手元の控えから、下書きの欄そのものが無くなる
+    expect((await stored(page)).inboxItems).toBeUndefined();
+    // ふつうのタスクなので、編集できる
+    await block(page, "draft-1").locator("div.cursor-pointer").first().dblclick();
+    await expect(page.locator("textarea")).toHaveValue("むかしの下書き");
+  });
+
+  test("開き直しても、同じ下書きから2つ目を作らない", async ({ page, seed }) => {
+    // seed は読み込みのたびに下書きを入れ直す（＝古い控えが残っている形）
+    await seed({ inboxItems: [{ id: "draft-1", title: "むかしの下書き", source: "Local Tray", createdAt: todayKey() }] });
+    await expect(block(page, "draft-1")).toBeVisible();
+    await page.reload();
+    await page.waitForSelector("[data-task-id]");
+    await expect(block(page, "draft-1")).toBeVisible();
+    expect((await storedTasks(page)).filter((t) => t.title === "むかしの下書き")).toHaveLength(1);
+  });
+
+  test("7days のタスクを選んで Delete：日付が外れて TRAY に戻る（タスクのまま。メモも残る）", async ({ page, seed }) => {
+    await seed({ tasks: [{
+      id: "keep", title: "外すだけ", category: "", project: "", status: "未着手", parentId: null,
+      archived: false, plain: true, scheduledDate: todayKey(), memo: "のこるメモ",
+    }] });
+    // 7days の行は、余白からのドラッグで囲んで選ぶ
+    const box = await page.locator('[data-daytask][data-task-id="keep"]').boundingBox();
+    await page.mouse.move(Math.max(box.x - 14, 4), box.y - 10);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width + 12, box.y + box.height + 6, { steps: 12 });
+    await page.mouse.up();
+    await expect(page.getByText("1件選択中")).toBeVisible();
+    await page.keyboard.press("Delete");
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "1件をTRAYに戻しました" })).toBeVisible();
+    await expect(page.locator('[data-daytask][data-task-id="keep"]')).toHaveCount(0);
+    await expect(block(page, "keep")).toContainText("外すだけ");
+    const after = await storedTask(page, "keep");
+    expect([after.scheduledDate, after.memo]).toEqual(["", "のこるメモ"]);
+
+    // もう一度消すと、今度はほんとうに消える
+    await block(page, "keep").click();
+    await page.keyboard.press("Delete");
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "1件を消しました" })).toBeVisible();
+    await expect.poll(() => storedTask(page, "keep")).toBe(null);
+    // 取り消すと戻る
+    await page.keyboard.press("Control+z");
+    await expect(block(page, "keep")).toContainText("外すだけ");
+  });
+});

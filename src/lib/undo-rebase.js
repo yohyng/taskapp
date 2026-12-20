@@ -95,7 +95,6 @@ export function shiftState(from, to, current, { sameTask = sameValue } = {}) {
   return {
     ...current,
     tasks: shiftRows(from.tasks, to.tasks, current.tasks, sameTask),
-    inboxItems: shiftRows(from.inboxItems || [], to.inboxItems || [], current.inboxItems || []),
     categories: shiftValue(from.categories, to.categories, current.categories),
     projectRules: shiftValue(from.projectRules || {}, to.projectRules || {}, current.projectRules || {}),
   };

@@ -12,7 +12,6 @@ const filled = (value) => value !== null && value !== undefined && value !== "" 
 
 export function usageCounts({
   tasks = [],
-  inboxItems = [],
   projectRules = {},
   customBlockTypes = [],
   panes = [],
@@ -45,11 +44,6 @@ export function usageCounts({
       if (filled(value)) styleKeys[key] = (styleKeys[key] || 0) + 1;
     }
   }
-  const traySources = {};
-  for (const item of inboxItems) {
-    const source = item.source || "（なし）";
-    traySources[source] = (traySources[source] || 0) + 1;
-  }
 
   return {
     total: tasks.length,
@@ -73,7 +67,6 @@ export function usageCounts({
     blockTypes,
     styleKeys,
     pages: pages.size,
-    tray: { total: inboxItems.length, sources: traySources },
     settings: {
       "繰り返しの予定": Object.keys(projectRules || {}).length,
       "自作のブロック種別": customBlockTypes.length,
@@ -95,12 +88,11 @@ export function formatUsage(counts) {
     for (const [key, value] of entries) lines.push(`  ${key}: ${value}`);
   };
   lines.push(`タスク ${counts.total}件（表示中 ${counts.live}・完了 ${counts.done}・アーカイブ ${counts.archived}）`);
-  lines.push(`ページ ${counts.pages}枚・TRAY ${counts.tray.total}件`);
+  lines.push(`ページ ${counts.pages}枚`);
   pairs("置き場", counts.places);
   pairs("欄", counts.fields);
   pairs("ブロック種別", counts.blockTypes, { sort: true });
   pairs("装飾（style）", counts.styleKeys, { sort: true });
-  pairs("TRAY の出どころ", counts.tray.sources, { sort: true });
   pairs("設定", counts.settings);
   return lines;
 }

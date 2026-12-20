@@ -28,7 +28,8 @@ import { hasDrive, uploadToDrive } from "./lib/drive";
 import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary } from "./lib/boot-timing";
 import { retryDelay } from "./lib/save-retry";
 import { rowHash, isPending, mergeRemoteRows, serializeSynced, parseSynced } from "./lib/task-merge";
-import { collapsePages, isGone, isStalePull, applyTaskEntries, applyTrayEntries, replaceTray, matchesDigest, mergeEntries, carryAfterFull, durableCursor } from "./lib/task-pull";
+import { planDrafts } from "./lib/tray-drafts";
+import { collapsePages, isGone, isStalePull, applyTaskEntries, matchesDigest, mergeEntries, carryAfterFull, durableCursor } from "./lib/task-pull";
 import { openSyncStore, memorySyncStore, digestPairs } from "./lib/sync-store";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
@@ -39,7 +40,7 @@ import { followUpdates, reloadToLatest, watchForUpdates } from "./lib/app-update
 import { onFetchTimeout } from "./lib/fetch-timeout";
 import { usageCounts, formatUsage } from "./lib/usage-report";
 import { accountInfo, columnSupported, loadMetaFromSupabase, pullChanges, syncDigest } from "./lib/db";
-import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, upsertProjectRule as dbUpsertProjectRule, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
+import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayRows as dbDeleteTrayRows, serverSyncOn, upsertProjectRule as dbUpsertProjectRule, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { repeatInfoFromKey } from "./lib/repeat-rules";
 import RepeatRulesEditor from "./RepeatRulesEditor";
@@ -82,6 +83,7 @@ import {
 
 // 削除済みIDをlocalStorageに保存し、Supabaseからのリロードで復活するのを防ぐ
 const TOMBSTONE_TASKS_KEY = 'ts-tombstone-tasks'
+// TRAY の下書き（tray_items）は外した。ここには「片づけてよい下書き」の id を置く（向こうから消せたら外す）。
 const TOMBSTONE_TRAY_KEY = 'ts-tombstone-tray'
 
 function addTombstone(key, id) {
@@ -131,8 +133,8 @@ function taskFirstCollision(args) {
     return pick(["column"]).length ? pick(["column"]) : hits;
   }
 
-  // タスク/TRAYアイテム: カード → 枠 の順で優先（カラム跨ぎ対応）
-  const cardHits = pick(["task-in-day", "task-in-today", "task-in-weekly", "task", "tray"]);
+  // タスク: カード → 枠 の順で優先（カラム跨ぎ対応）
+  const cardHits = pick(["task-in-day", "task-in-today", "task-in-weekly", "task"]);
   if (cardHits.length > 0) return cardHits;
   const headHits = pick(["day-header"]);
   if (headHits.length > 0) return headHits;
@@ -206,13 +208,12 @@ function orderKeysOn(rows) {
 // 読み直しのうち、変わりが無ければログに残さないもの（何度も起きるので、残すと埋まる）。
 const QUIET_PULLS = new Set(["定期", "通知", "送信後", "照合"]);
 // サーバーから届いたままの行を、全件読みの結果の形に直す。
-// 並びは読むたびに変わらないよう決めておく（タスクは id 順、TRAY は sort_order・id 順）。
-function remoteFromRows(taskRows, trayRows, absentColumns) {
+// 並びは読むたびに変わらないよう決めておく（id 順）。
+function remoteFromRows(taskRows, absentColumns) {
   const byId = (x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
   return {
     absentColumns: absentColumns || [],
     tasks: taskRows.slice().sort(byId).map(rowToTask),
-    inboxItems: trayRows.slice().sort((x, y) => ((x.sort_order ?? Infinity) - (y.sort_order ?? Infinity)) || byId(x, y)).map(rowToTray),
   };
 }
 // 向こうから届いた行を当てたあと、キーの順に並べ直す（段に入っているときだけ）。
@@ -614,21 +615,6 @@ const SAMPLE_TASKS = [
   { id: "w10", title: "ToDo", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
 ];
 
-const SAMPLE_INBOX = [
-  {
-    id: "in1",
-    title: "Notionから来た未分類メモ：展示会場の候補を確認",
-    source: "Notion Inbox DB",
-    createdAt: "2026-05-28",
-  },
-  {
-    id: "in2",
-    title: "Notionから来た未分類メモ：ラフスケッチを整理",
-    source: "Notion Inbox DB",
-    createdAt: "2026-05-28",
-  },
-];
-
 const STORAGE_KEY = "notion-like-taskdb-prototype-v4";
 
 function uid() {
@@ -888,19 +874,34 @@ function stampLine(msg) {
   return `${time} ${msg}`;
 }
 
+// TRAY の下書き（tray_items）は外した。残っていた下書きは、同じ id のふつうのタスクにする。
+// 同じ id にしておけば、2台が同時に変えても1行に重なる。
+function draftTask(id, title) {
+  return normalizeTask({ id, title, category: "", project: "", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "", plain: true });
+}
+// Supabase を使っていない端末は、手元に残っている下書きを開いたときに変える。
+// 使っている端末は、向こうを読んでから変える（ほかの端末がもう変えていれば、そちらを採る）。
+function withLocalDrafts(tasks, items) {
+  if (serverSyncOn || !Array.isArray(items) || !items.length) return tasks;
+  const have = new Set(tasks.map((t) => t.id));
+  const fresh = items
+    .filter((item) => item?.id && !have.has(item.id) && String(item.title || "").trim())
+    .map((item) => draftTask(item.id, item.title));
+  return fresh.length ? [...tasks, ...fresh] : tasks;
+}
+
 function App() {
   const [boot] = useState(() => {
     try {
       const raw = loadLocal();
-      if (!raw) return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, inboxItems: SAMPLE_INBOX };
+      if (!raw) return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES };
       return {
-        tasks: (raw.tasks || SAMPLE_TASKS).map(normalizeTask),
+        tasks: withLocalDrafts((raw.tasks || SAMPLE_TASKS).map(normalizeTask), raw.inboxItems),
         categories: raw.categories || DEFAULT_CATEGORIES,
         projectRules: raw.projectRules || DEFAULT_PROJECT_RULES,
-        inboxItems: raw.inboxItems || SAMPLE_INBOX,
       };
     } catch {
-      return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, inboxItems: SAMPLE_INBOX };
+      return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES };
     }
   });
 
@@ -970,7 +971,6 @@ function App() {
     saveCustomTypes: persistCustomTypes,
   }), [customBlockTypes, persistCustomTypes]);
 
-  const [inboxItems, setInboxItems] = useState(boot.inboxItems || SAMPLE_INBOX);
   const [search, setSearch] = useState("");
   const [showDone, setShowDone] = useState(true);
   const [weeklyFlat, setWeeklyFlat] = useState(false);
@@ -1123,7 +1123,6 @@ function App() {
   const [activeDrag, setActiveDrag] = useState(null); // { type, id, data }
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
-  const [selectedTrayIds, setSelectedTrayIds] = useState(new Set());
 
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 6 } });
   // 指でも動かせるようにする。長押ししてから運ぶ形にしないと、
@@ -1320,32 +1319,6 @@ function App() {
       return pointer.y > r.top + edge && pointer.y < r.bottom - edge;
     }
 
-    // Tray item reorder within tray
-    if (src.type === "tray" && dst.type === "tray" && src.id !== dst.id) {
-      moveInboxItem(src.id, dst.id);
-      return;
-    }
-
-    // Tray → Today (列全体 or Today内のタスクカード上にドロップした場合も同様に処理)
-    if (src.type === "tray" && (dst.type === "today" || dst.type === "task-in-today")) {
-      acceptInboxItem(src.id, { today: true });
-      setToast("TRAYからTodayに追加しました");
-      return;
-    }
-
-    // Tray → Weekly (列全体 or Weekly内のタスクカード上にドロップした場合も同様に処理)
-    if (src.type === "tray" && (dst.type === "weekly" || dst.type === "task-in-weekly")) {
-      acceptInboxItem(src.id, { thisWeek: true });
-      setToast("TRAYからWeeklyに追加しました");
-      return;
-    }
-
-    // Tray → TRAY の中のタスクの上：タスクとして受け入れる
-    if (src.type === "tray" && dst.type === "task") {
-      acceptInboxItem(src.id);
-      return;
-    }
-
     // Task → Today (scheduledDate=今日 に集約)
     if (src.type === "task" && dst.type === "today") {
       const tKey = toDateKey(new Date());
@@ -1504,7 +1477,6 @@ function App() {
       return;
     }
 
-    // Tray item dropped into tray drop zone
     // ページ内のブロック並べ替え。落とした相手の上半分なら前、下半分なら後ろ。
     if (src.type === "task" && dst.type === "page-block" && src.id !== dst.id) {
       // 自分の子孫の上には落とせない。落とすと自分が自分の親になる。
@@ -1547,9 +1519,6 @@ function App() {
       return;
     }
 
-    if (src.type === "tray" && dst.type === "tray-zone") {
-      return; // nothing to do
-    }
   }
 
   // Supabase load が完了するまで保存を抑制するフラグ
@@ -1564,9 +1533,7 @@ function App() {
     hasSyncedMemoryRef.current = !!remembered;
     syncedTasksRef.current = remembered || new Map();
   }
-  const syncedTrayRef = useRef(new Map());
 
-  function sig(obj) { return JSON.stringify(obj); }
   // 「最後に向こうと揃ったときの姿」の指紋。端末に残しておくので、
   // 閉じたあとでも、送れていない変更と古い写しを見分けられる。
   const persistSyncedTimer = useRef(null);
@@ -1576,14 +1543,13 @@ function App() {
       try { localStorage.setItem(SYNCED_TASKS_KEY, serializeSynced(syncedTasksRef.current)); } catch { /* 入らなくても、次の保存でまた試す */ }
     }, 300);
   }
-  function rememberSynced(tasksArr, trayArr) {
+  function rememberSynced(tasksArr) {
     if (tasksArr) {
       const m = new Map();
       tasksArr.forEach((t) => m.set(t.id, rowHash(t)));
       syncedTasksRef.current = m;
       persistSyncedSoon();
     }
-    if (trayArr) { const m = new Map(); trayArr.forEach((i, idx) => m.set(i.id, sig({ ...i, _idx: idx }))); syncedTrayRef.current = m; }
   }
   // 送れた行だけ覚え直す。丸ごと置き換えると、送っている最中に
   // 向こうから届いて当てた行まで「古い姿」で覚えてしまう。
@@ -1647,34 +1613,23 @@ function App() {
       syncedTasksRef.current = next;
       persistSyncedSoon();
     }
-    const liveTrayIds = new Set((stateRef.current?.inboxItems || inboxItems).map((i) => i.id));
-    const revivedTray = [...getTombstoneSet(TOMBSTONE_TRAY_KEY)].filter((id) => liveTrayIds.has(id));
-    if (revivedTray.length) {
-      dropTombstones(TOMBSTONE_TRAY_KEY, revivedTray);
-      revivedTray.forEach((id) => syncedTrayRef.current.delete(id));
-    }
     // 繰り返しの予定とその色は、手元に控えるだけ（予定は編集画面から1件ずつ直に送る）。
-    saveLocal({ tasks, categories, projectRules, inboxItems });
+    saveLocal({ tasks, categories, projectRules });
     // 差分読みの写しとカーソルは、手元を保存したあとに書く。先に書くと、ここで落ちたときに
     // 「受け取ったことになっているのに手元に無い」行ができる。あとなら、読み直すだけで済む。
     flushBase();
+    // 下書きから変えたタスクを消したときは、ここで「片づけてよい」印が付く（印が付く前に閉じても、作り直さないように）
+    settleDrafts(false);
     if (supabaseReadyRef.current) {
       clearTimeout(supabaseSaveTimer.current);
       supabaseSaveTimer.current = setTimeout(() => {
         const deletedTaskIds = [...getTombstoneSet(TOMBSTONE_TASKS_KEY)]
-        const deletedTrayIds = [...getTombstoneSet(TOMBSTONE_TRAY_KEY)]
         // 変更/新規の行だけを抽出（他デバイスで削除された未変更行を復活させないため）
         const changedTasks = tasks.filter((t) => isPending(t, syncedTasksRef.current));
-        const changedInbox = inboxItems
-          .map((i, idx) => ({ item: i, idx }))
-          .filter(({ item, idx }) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }))
-          .map(({ item, idx }) => ({ ...item, sortOrder: idx }));
-        if (deletedTaskIds.length || deletedTrayIds.length) addSyncLog(`💾 保存時削除 task:${deletedTaskIds.length}件 tray:${deletedTrayIds.length}件`)
+        if (deletedTaskIds.length) addSyncLog(`💾 保存時削除 task:${deletedTaskIds.length}件`)
         saveToSupabase({
           tasks: changedTasks,
-          inboxItems: changedInbox,
           deletedTaskIds,
-          deletedTrayIds,
         }).then((err) => {
           clearTimeout(saveRetryTimer.current);
           if (err) {
@@ -1687,11 +1642,12 @@ function App() {
             else if (changedTasks.length >= 20) addSyncLog(`💾 ${changedTasks.length}件を送りました`);
             saveFailRef.current = 0;
             rememberSent(changedTasks, deletedTaskIds);
-            rememberSynced(null, inboxItems);
             // 保存が1回済んだ。飛んでいる読み直しの返事は、保存の前の姿かもしれないので捨てさせる。
             saveGenRef.current += 1;
             // 自分の書き込みのぶんもカーソルを進めておく（受け取り口が切れていても進むように）
-            if (changedTasks.length || changedInbox.length || deletedTaskIds.length || deletedTrayIds.length) nudgePull("送信後");
+            if (changedTasks.length || deletedTaskIds.length) nudgePull("送信後");
+            // 下書きから変えたタスクが向こうに着いた。もとの下書きを片づける
+            settleDrafts(false);
           }
           // 置き場が無い項目は黙って落としている。気づけないので一度だけ知らせる。
           const missing = getMissingOptionalColumns();
@@ -1702,7 +1658,7 @@ function App() {
         })
       }, 1500);
     }
-  }, [tasks, categories, projectRules, inboxItems, saveTick]);
+  }, [tasks, categories, projectRules, saveTick]);
 
   // 描画に入った時刻（この useState の初期化は最初の描画の最中に動く）。
   // 「出しにいく」からここまでが開いていれば、組み立てより手前で待っている。
@@ -1772,7 +1728,7 @@ function App() {
       commitRemoteTasks(incoming.map((t) => mergeRow(t, mine.get(t.id))));
       // 「同期済み」には向こうの姿を覚えておく。手元を残したぶんは差分として
       // 残るので、列ができていれば次の保存で送られる。
-      rememberSynced(incoming, null);
+      rememberSynced(incoming);
       hasSyncedMemoryRef.current = true;
       return;
     }
@@ -1804,32 +1760,71 @@ function App() {
     if (got.heldRemovals.length) addSyncLog(`⚠ 向こうに無い行が${got.heldRemovals.length}件。読み損ないの恐れがあるので、消さずに残しました`);
   }
 
-  // TRAY に送信待ち（書きかけ・並べ替え・足したばかり）があるか。
-  function trayPending() {
-    const mine = snapshot().inboxItems || [];
-    return mine.some((item, idx) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }));
+  // TRAY の下書き（tray_items）の片づけ。下書きの仕組みは外したので、向こうに残っている行を
+  // 同じ id のふつうのタスクに変え、そのタスクが向こうに着いたのを確かめてから、もとの行を消す。
+  //   draftsRef … 向こうに残っている下書き（id → 題）。読み直しのたびに合わせる
+  //   片づけてよい印（TOMBSTONE_TRAY_KEY）… タスクが向こうに着いた・タスクを消した下書き。消せたら外す
+  const draftsRef = useRef(new Map());
+  const draftSweepingRef = useRef(false);
+  const draftFailLoggedRef = useRef(false);
+  function noteDraftRows(rows) {
+    const next = new Map();
+    for (const row of rows || []) if (row && row.deleted_at == null) next.set(row.id, row.title || "");
+    draftsRef.current = next;
   }
-  // TRAY の読み直し。並びは向こうの sort_order が持っているので、
-  // 手元に送信待ちが無いときだけ、向こうの形に揃える。
-  // 当てたら true。送信待ちがあって当てなかったら false（差分読みは、届いたぶんを持ち越す）。
-  function applyRemoteTray(remote, { initial }) {
-    if (remote.inboxItems === undefined) return true;
-    const deletedTray = getTombstoneSet(TOMBSTONE_TRAY_KEY);
-    const remoteTrayIds = new Set((remote.inboxItems || []).map((i) => i.id));
-    if (initial) pruneTombstones(TOMBSTONE_TRAY_KEY, remoteTrayIds);
-    if (!initial) {
-      if (trayPending()) return false;
-      const mine = snapshot().inboxItems || [];
-      // 中身が同じなら、いまの配列のまま（描き直さない）
-      const got = replaceTray({ local: mine, remote: remote.inboxItems || [], tombstones: deletedTray, known: new Set(mine.map((i) => i.id)) });
-      if (got.changed) commitRemoteTray(got.items);
-      rememberSynced(null, got.items);
-      return true;
+  function noteDraftEntries(entries) {
+    if (!entries.length) return;
+    const next = new Map(draftsRef.current);
+    for (const e of entries) { if (isGone(e)) next.delete(e.id); else next.set(e.id, e.row.title || ""); }
+    draftsRef.current = next;
+  }
+  // convert … タスクに変えてよいか。向こうを読めた直後だけ true（読む前に変えると、ほかの端末で変えて直したぶんを上書きする）
+  // goneBefore … 読み直しを当てる前の「消した印」。全件読みは、向こうに無い行の印をその場で片づけるので、
+  //             送る前に消したタスク（向こうには一度も無い）を、ここで作り直さないように渡す
+  function settleDrafts(convert, goneBefore = null) {
+    const marks = getTombstoneSet(TOMBSTONE_TRAY_KEY);
+    if (!draftsRef.current.size && !marks.size) return;
+    const current = snapshot();
+    const plan = planDrafts({
+      drafts: draftsRef.current,
+      tasks: current?.tasks || [],
+      isPending: (task) => isPending(task, syncedTasksRef.current),
+      taskTombstones: new Set([...getTombstoneSet(TOMBSTONE_TASKS_KEY), ...(goneBefore || [])]),
+      marks,
+      convert,
+    });
+    if (plan.create.length) {
+      let next = [...current.tasks, ...plan.create.map(({ id, title }) => draftTask(id, title))];
+      if (orderKeysOn(next)) next = repairOrderKeys(next).rows;
+      commitRemoteTasks(next);
+      addSyncLog(`📥 TRAY の下書き ${plan.create.length}件を、ふつうのタスクに変えました`);
     }
-    const appliedTray = (remote.inboxItems || []).filter((i) => !deletedTray.has(i.id));
-    commitRemoteTray(appliedTray);
-    rememberSynced(null, appliedTray);
-    return true;
+    plan.mark.forEach((id) => addTombstone(TOMBSTONE_TRAY_KEY, id));
+    sweepDrafts();
+  }
+  async function sweepDrafts() {
+    if (draftSweepingRef.current || !supabaseReadyRef.current) return;
+    const ids = [...getTombstoneSet(TOMBSTONE_TRAY_KEY)];
+    if (!ids.length) return;
+    draftSweepingRef.current = true;
+    try {
+      const err = await dbDeleteTrayRows(ids);
+      if (err) {
+        // 消せなくても困らない（タスクはもうある）。次の読み直し・保存のあとでまた試す
+        if (!draftFailLoggedRef.current) addSyncLog(`⚠ TRAY の下書きを向こうから消せませんでした（あとでやり直します）: ${err}`);
+        draftFailLoggedRef.current = true;
+        return;
+      }
+      draftFailLoggedRef.current = false;
+      dropTombstones(TOMBSTONE_TRAY_KEY, ids);
+      const next = new Map(draftsRef.current);
+      ids.forEach((id) => next.delete(id));
+      draftsRef.current = next;
+      addSyncLog(`🧹 向こうに残っていた TRAY の下書き ${ids.length}件を片づけました`);
+      nudgePull("送信後");
+    } finally {
+      draftSweepingRef.current = false;
+    }
   }
 
   // 読み直し（docs/task-sync-design.md の段 2：差分読み）。
@@ -1879,7 +1874,6 @@ function App() {
   // （送れば、その折り返しが取って代わる。送らずに元へ戻したら、ここで向こうの値が入る）。
   // 走っている間だけの覚えなので、置き場のカーソルは持ち越しの手前で止めておく。
   const taskCarryRef = useRef([]);
-  const trayCarryRef = useRef([]);
 
   function ensureSyncStore() {
     if (!syncStoreOpening.current) {
@@ -1976,7 +1970,7 @@ function App() {
     // 起動のとき、続きだけで済ませてよいのは「写し・揃った姿の覚え・列の控え」がそろっている端末。
     // どれかが欠けていたら、写しを捨てて全件を読む（いままでの起動と同じ道）。
     if (initial && cursorRef.current > 0 && !(hasSyncedMemoryRef.current && knownColumnsSettled())) resetSyncStore();
-    // TRAY は「揃った姿」を端末に残していない。続きから始めるときは、写しの TRAY を元にする。
+    // 向こうに残っている TRAY の下書きは、続きから始めるときは写しから拾う（変わっていない行は、続きには入ってこない）。
     let baseTray = null;
     if (initial && cursorRef.current > 0) {
       try {
@@ -2072,9 +2066,9 @@ function App() {
       addSyncLog(initial ? "⚠ Supabase読込失敗（手元で続けます。つながったら読み直します）" : `⚠ 読み直しできませんでした（${reason}）`);
       return;
     }
-    if (initial) addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks || []).length}件 tray:${(remote.inboxItems || []).length}件`);
+    if (initial) addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks || []).length}件`);
+    const goneBefore = getTombstoneSet(TOMBSTONE_TASKS_KEY);
     applyRemote(remote, { initial, reason });
-    applyRemoteTray(remote, { initial });
     if (initial) {
       applyRemoteMeta(remote);
       // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
@@ -2082,42 +2076,36 @@ function App() {
       // 読み込みの途中で繰り返しの予定を触っていたら、上では当てていない。書き込みが済んだ今の一覧を読み直す。
       if (ruleGenRef.current > 0) scheduleMetaReload();
     }
+    if (remote.inboxItems !== undefined) {
+      draftsRef.current = new Map((remote.inboxItems || []).map((item) => [item.id, item.title || ""]));
+      settleDrafts(true, goneBefore);
+    }
   }
   // 届いたぶんを手元に当て、カーソルを進める。
   function applyPulled(batch, { mode, initial, reason, baseTray }) {
     const taskEntries = batch.entries.filter((e) => e.table === "tasks");
     const trayEntries = batch.entries.filter((e) => e.table === "tray");
+    const goneBefore = getTombstoneSet(TOMBSTONE_TASKS_KEY);
     if (mode === "full") {
-      const remote = remoteFromRows(
-        taskEntries.filter((e) => !isGone(e)).map((e) => e.row),
-        trayEntries.filter((e) => !isGone(e)).map((e) => e.row),
-        batch.absentColumns,
-      );
-      if (initial) addSyncLog(`✅ Supabase読込完了 task:${remote.tasks.length}件 tray:${remote.inboxItems.length}件`);
+      const remote = remoteFromRows(taskEntries.filter((e) => !isGone(e)).map((e) => e.row), batch.absentColumns);
+      if (initial) addSyncLog(`✅ Supabase読込完了 task:${remote.tasks.length}件`);
       // 全件読みでも、送信待ちの行には当たらない。当たらなかったぶんを持ち越す
       // （覚えが無い端末は向こうを丸ごと採るので、持ち越しは無い）。
       const remembered = initial && !hasSyncedMemoryRef.current ? null : syncedTasksRef.current;
       const pendingIds = new Set(remembered ? (snapshot().tasks || []).filter((t) => isPending(t, remembered)).map((t) => t.id) : []);
       taskCarryRef.current = carryAfterFull({ entries: taskEntries, pendingIds, synced: remembered || new Map() });
-      const knownTray = new Set(syncedTrayRef.current.keys());
       applyRemote(remote, { initial, reason });
-      if (applyRemoteTray(remote, { initial })) trayCarryRef.current = [];
-      else {
-        // TRAY に送信待ちがあって当てなかった。届いた行と「向こうに無かった行」を持ち越す
-        const live = trayEntries.filter((e) => !isGone(e));
-        const liveIds = new Set(live.map((e) => e.id));
-        trayCarryRef.current = [
-          ...[...knownTray].filter((id) => !liveIds.has(id)).map((id) => ({ table: "tray", id, syncId: 0, row: null })),
-          ...live,
-        ];
-      }
+      noteDraftRows(trayEntries.filter((e) => !isGone(e)).map((e) => e.row));
     } else {
-      applyDelta(taskEntries, trayEntries, { initial, reason, count: batch.entries.length, baseTray });
+      applyDelta(taskEntries, { initial, reason, count: batch.entries.length });
+      // 開いた直後は、写しに残っている行が元。そこへ続きを重ねる
+      if (initial && baseTray) noteDraftRows(baseTray);
+      noteDraftEntries(trayEntries);
     }
     queueBase({
       reset: mode === "full",
       entries: batch.entries.map(({ table, id, row }) => ({ table, id, row })),
-      cursor: durableCursor(batch.cursor, [...taskCarryRef.current, ...trayCarryRef.current]),
+      cursor: durableCursor(batch.cursor, taskCarryRef.current),
     });
     cursorRef.current = batch.cursor;
     if (initial) {
@@ -2127,12 +2115,13 @@ function App() {
       reloadMetaNow();
       scheduleVerify();
     }
+    settleDrafts(true, goneBefore);
   }
   // 続きだけを当てる。受け取り口の通知で1行ずつ当てていたときと同じ決まり：
   //   送信待ちの行は巻き戻さない（自分の保存の折り返しも、ここで止まる）
   //   新しい行は、いちばん上ではなく後ろに足す
   //   置き場が無い項目は向こうが空で来るので、手元を残す（段組みをほどかない）
-  function applyDelta(taskEntries, trayEntries, { initial, reason, count, baseTray }) {
+  function applyDelta(taskEntries, { initial, reason, count }) {
     // 前に当てられなかったぶんも、あわせて当てる（同じ行は、新しく届いたほうが勝つ）
     const entries = mergeEntries(taskCarryRef.current, taskEntries);
     const got = applyTaskEntries({
@@ -2149,47 +2138,10 @@ function App() {
     // 並びのキーが変わった行は、その位置へ動かす
     if (got.added.length || got.updated.length || got.removed.length) commitRemoteTasks(arrangeByKeys(got.rows));
 
-    // TRAY は行ごとではなく、まとめて扱う（並びも「揃った姿」に入っているため）。
-    let trayCount = 0;
-    const trayTombstones = getTombstoneSet(TOMBSTONE_TRAY_KEY);
-    if (initial && baseTray) {
-      // 開いた直後。写しに続きを重ねたものが、向こうの今の形。それに揃える。
-      // この端末で足したまま送れていない行（向こうが知らない行）は残し、送信待ちにしておく。
-      const byId = new Map(baseTray.map((row) => [row.id, row]));
-      for (const e of trayEntries) { if (e.row) byId.set(e.id, e.row); else byId.delete(e.id); }
-      const remoteItems = remoteFromRows([], [...byId.values()].filter((row) => row.deleted_at == null)).inboxItems;
-      const mine = snapshot().inboxItems || [];
-      const next = replaceTray({
-        local: mine,
-        remote: remoteItems,
-        tombstones: trayTombstones,
-        known: new Set([...baseTray.map((row) => row.id), ...trayEntries.map((e) => e.id)]),
-      });
-      if (next.changed) commitRemoteTray(next.items);
-      rememberSynced(null, next.items);
-      const remoteIds = new Set(remoteItems.map((item) => item.id));
-      next.items.forEach((item) => { if (!remoteIds.has(item.id)) syncedTrayRef.current.delete(item.id); });
-      trayCarryRef.current = [];
-      trayCount = trayEntries.length;
-    } else {
-      const trayAll = mergeEntries(trayCarryRef.current, trayEntries);
-      if (trayAll.length && trayPending()) {
-        // 書きかけがある。いま当てると巻き戻るので、送り終えてから当てる
-        trayCarryRef.current = trayAll;
-      } else if (trayAll.length) {
-        const tray = applyTrayEntries({ local: snapshot().inboxItems || [], entries: trayAll, tombstones: trayTombstones, toTray: rowToTray });
-        if (tray.changed) commitRemoteTray(tray.items);
-        rememberSynced(null, snapshot().inboxItems || []);
-        trayCarryRef.current = [];
-        trayCount = tray.upserted.length + tray.removedIds.length;
-      }
-    }
-
     const parts = [];
     if (got.added.length) parts.push(`追加${got.added.length}`);
     if (got.updated.length) parts.push(`更新${got.updated.length}`);
     if (got.removed.length) parts.push(`削除${got.removed.length}`);
-    if (trayCount) parts.push(`TRAY${trayCount}`);
     const quiet = QUIET_PULLS.has(reason);
     if (got.kept.length && (parts.length || !quiet)) parts.push(`送信待ち${got.kept.length}は手元を優先`);
     const label = initial ? "起動時の続き" : `読み直し（${reason}）`;
@@ -2198,13 +2150,13 @@ function App() {
     // 画面に戻った・繋ぎ直したときは、変わりが無くても残す。残さないと
     // 「読み直して何も無かった」のか「読み直していない」のか、端末の上で見分けられない。
     else if (!initial && !quiet) addSyncLog(`🔄 ${label}：変わりなし`);
-    if (initial) pruneTombstonesAfterBoot(taskEntries, trayEntries);
+    if (initial) pruneTombstonesAfterBoot(taskEntries);
   }
   // 開いて最初の読み直しで、「消した印」のうち向こうにもう無い行のぶんを片づける。
   // （全件読みのときは、読んだ一覧と突き合わせて片づけている）
-  async function pruneTombstonesAfterBoot(taskEntries, trayEntries) {
+  async function pruneTombstonesAfterBoot(taskEntries) {
     const store = syncStoreRef.current;
-    for (const [table, key, entries] of [["tasks", TOMBSTONE_TASKS_KEY, taskEntries], ["tray", TOMBSTONE_TRAY_KEY, trayEntries]]) {
+    for (const [table, key, entries] of [["tasks", TOMBSTONE_TASKS_KEY, taskEntries]]) {
       // いまある印だけを対象にする（読んでいる間に消した行の印は残す）
       const candidates = [...getTombstoneSet(key)];
       if (!candidates.length) continue;
@@ -2275,14 +2227,16 @@ function App() {
       pullRemoteRef.current("照合", { nudge: true });
       return;
     }
-    const remote = remoteFromRows(taskRows.filter((row) => row.deleted_at == null), trayRows.filter((row) => row.deleted_at == null));
+    const remote = remoteFromRows(taskRows.filter((row) => row.deleted_at == null));
     const before = snapshot();
     applyRemote(remote, { initial: false, reason: "照合", quiet: true, keepColumns: true });
-    applyRemoteTray(remote, { initial: false });
-    const fixed = snapshot().tasks !== before.tasks || snapshot().inboxItems !== before.inboxItems;
+    const fixed = snapshot().tasks !== before.tasks;
     addSyncLog(fixed
       ? "🔎 照合：手元のずれを直しました"
-      : `🔎 照合：向こうと一致（task ${remote.tasks.length}件・tray ${remote.inboxItems.length}件）`);
+      : `🔎 照合：向こうと一致（task ${remote.tasks.length}件）`);
+    // 向こうに残っている下書きも、確かめた写しに合わせ直す
+    noteDraftRows(trayRows);
+    settleDrafts(true);
   }
   const verifyBaseRef = useRef(verifyBase);
   verifyBaseRef.current = verifyBase;
@@ -2456,7 +2410,8 @@ function App() {
     const gen = ++realtimeGenRef.current;
     const live = () => gen === realtimeGenRef.current;
     const unsubscribe = subscribeRealtime({
-      // タスクと TRAY の通知は、合図にだけ使う（「続きを取りに来て」）。届いた行はそのまま当てない。
+      // タスクの通知は、合図にだけ使う（「続きを取りに来て」）。届いた行はそのまま当てない。
+      // TRAY の下書きは外したが、古い版の端末が足すことはあるので、その通知でも読み直す。
       // 通知は届く保証が無く、切れていた間のぶんは来ない。行を直に当てると、カーソルの外で
       // 手元が進んで、どこまで受け取ったかが分からなくなる。当てるのは差分読みだけにする。
       onTaskChange: () => { if (live() && supabaseReadyRef.current) nudgePull("通知"); },
@@ -2535,9 +2490,8 @@ function App() {
   const stateRef = useRef(null);
   {
     const c = stateRef.current;
-    if (!c || c.tasks !== tasks || c.categories !== categories || c.projectRules !== projectRules
-        || c.inboxItems !== inboxItems) {
-      stateRef.current = { tasks, categories, projectRules, inboxItems };
+    if (!c || c.tasks !== tasks || c.categories !== categories || c.projectRules !== projectRules) {
+      stateRef.current = { tasks, categories, projectRules };
     }
   }
 
@@ -2562,7 +2516,6 @@ function App() {
     setTasks(next.tasks);
     setCategories(next.categories);
     setProjectRules(next.projectRules || {});
-    setInboxItems(next.inboxItems || []);
     return true;
   }
 
@@ -2573,14 +2526,6 @@ function App() {
     if (!current || nextTasks === current.tasks) return;
     stateRef.current = { ...current, tasks: nextTasks };
     setTasks(nextTasks);
-  }
-
-  // TRAY も同じ。続けて届いたぶんが、前のぶんを元にできるよう、最新の写しも進める。
-  function commitRemoteTray(nextItems) {
-    const current = stateRef.current;
-    if (!current || nextItems === current.inboxItems) return;
-    stateRef.current = { ...current, inboxItems: nextItems };
-    setInboxItems(nextItems);
   }
 
   function commitTasks(updater) {
@@ -2608,7 +2553,6 @@ function App() {
     setTasks(state.tasks);
     setCategories(state.categories);
     setProjectRules(state.projectRules || {});
-    setInboxItems(state.inboxItems || []);
     setHistoryEpoch((n) => n + 1);
   }
 
@@ -2680,10 +2624,9 @@ function App() {
 
       // Delete/Backspace で選択中アイテムを削除（input内では無効）
       if (!inInput && (event.key === "Delete" || event.key === "Backspace")) {
-        if (selectedIds.size > 0 || selectedTrayIds.size > 0) {
+        if (selectedIds.size > 0) {
           event.preventDefault();
-          if (selectedIds.size > 0) bulkDelete();
-          else bulkTrayDelete();
+          bulkDelete();
           return;
         }
       }
@@ -2736,7 +2679,7 @@ function App() {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [history, tasks, categories, selectedIds, selectedTrayIds]);
+  }, [history, tasks, categories, selectedIds]);
 
   function upsertTask(patch) {
     commitTasks((prev) => prev.map((task) => (task.id === patch.id ? normalizeTask({ ...task, ...patch }) : task)));
@@ -2822,114 +2765,20 @@ function App() {
     if (list?.length) commitTasks((prev) => [...prev, ...list]);
   }
 
-  function addInboxItem(title) {
-    const clean = normalizeTitle(title);
-    if (!clean) return;
-    commitState((current) => ({
-      ...current,
-      inboxItems: [
-        {
-          id: uid(),
-          title: clean,
-          source: "Local Tray",
-          createdAt: toDateKey(new Date()),
-        },
-        ...(current.inboxItems || []),
-      ],
-    }));
-    setToast("未決定トレイに追加しました");
-  }
-
-  function acceptInboxItem(id, patch = {}, options = {}) {
-    const item = inboxItems.find((entry) => entry.id === id);
-    if (!item) return;
-    const newTask = normalizeTask({
-      id: uid(),
-      title: item.title,
-      category: "",
-      project: "",
-      status: "未着手",
-      thisWeek: false,
-      parentId: null,
-      memo: "",
-      dueDate: "",
-      plain: true,
-      ...patch,
-    });
-    addTombstone(TOMBSTONE_TRAY_KEY, id);
-    commitState((current) => ({
-      ...current,
-      tasks: [newTask, ...current.tasks],
-      inboxItems: (current.inboxItems || []).filter((entry) => entry.id !== id),
-    }));
-    // Supabaseに即時反映（debounce待ちで消えないよう）
-    dbDeleteTrayItem(id);
-    dbUpsertTaskRow(newTask).then((err) => {
-      if (err) addSyncLog(`❌ タスク保存失敗: ${err.message || JSON.stringify(err)}`);
-      else addSyncLog(`💾 タスク即時保存 id=${newTask.id.slice(0,8)}`);
-    });
-    if (options.selectAfter) setSelectedTaskId(newTask.id);
-    setToast("タスクとして追加しました");
-    return newTask;
-  }
-
-  function updateInboxItem(id, patch) {
-    commitState((current) => ({
-      ...current,
-      inboxItems: (current.inboxItems || []).map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
-    }));
-  }
-
-  function removeInboxItem(id) {
-    addTombstone(TOMBSTONE_TRAY_KEY, id);
-    addSyncLog(`🗑 TRAY削除 id=${id.slice(0,8)}`);
-    commitState((current) => ({
-      ...current,
-      inboxItems: (current.inboxItems || []).filter((entry) => entry.id !== id),
-    }));
-    dbDeleteTrayItem(id).then(() => addSyncLog(`✓ TRAY Supabase DELETE完了 id=${id.slice(0,8)}`)).catch((e) => addSyncLog(`✗ TRAY DELETE失敗: ${e?.message}`));
-    setToast("TRAYから削除しました");
-  }
-
-  function moveInboxItem(dragId, targetId) {
-    if (!dragId || !targetId || dragId === targetId) return;
-    commitState((current) => {
-      const list = [...(current.inboxItems || [])];
-      const from = list.findIndex((entry) => entry.id === dragId);
-      const to = list.findIndex((entry) => entry.id === targetId);
-      if (from < 0 || to < 0) return current;
-      const [moved] = list.splice(from, 1);
-      list.splice(to, 0, moved);
-      return { ...current, inboxItems: list };
-    });
-    setToast("TRAY内で並び替えました");
-  }
-
   function toggleDone(task) {
     upsertTask({ id: task.id, status: task.status === "完了" ? "未着手" : "完了" });
   }
 
-  // plainタスクをTRAYに戻す（Supabase即時反映）
-  function returnTaskToTray(task) {
-    const newItem = { id: uid(), title: task.title, source: "Local Tray", createdAt: toDateKey(new Date()) };
-    addTombstone(TOMBSTONE_TASKS_KEY, task.id);
-    commitState((current) => ({
-      ...current,
-      tasks: (current.tasks || []).filter((t) => t.id !== task.id),
-      inboxItems: [newItem, ...(current.inboxItems || [])],
-    }));
-    dbDeleteTask(task.id);
-    dbUpsertTrayRow(newItem);
+  // Today や今週から外す。日付と印を外すだけで、タスクはそのまま TRAY に残る
+  // （前は題だけの下書きに作り直していたので、メモや子が落ちていた）。
+  function unscheduleTask(task) {
+    upsertTask({ id: task.id, today: false, thisWeek: false, scheduledDate: "" });
     setToast("TRAYに戻しました");
   }
 
   function toggleWeek(task) {
     const wk = weekDateKeys(new Date());
     const nextValue = !schedIsThisWeek(task, wk);
-    if (!nextValue) {
-      returnTaskToTray(task);
-      return;
-    }
     const relatedIds = nextValue
       ? [task.id, ...collectAncestorIds(task.id), ...collectDescendantIds(task.id)]
       : [task.id, ...collectDescendantIds(task.id)];
@@ -2943,10 +2792,6 @@ function App() {
   function toggleToday(task) {
     const tKey = toDateKey(new Date());
     const nextValue = !schedIsToday(task, tKey);
-    if (!nextValue) {
-      returnTaskToTray(task);
-      return;
-    }
     const relatedIds = nextValue
       ? [task.id, ...collectAncestorIds(task.id), ...collectDescendantIds(task.id)]
       : [task.id, ...collectDescendantIds(task.id)];
@@ -2981,7 +2826,7 @@ function App() {
   }
 
   function resetDemo() {
-    commitState((current) => ({ ...current, tasks: SAMPLE_TASKS, inboxItems: SAMPLE_INBOX }));
+    commitState((current) => ({ ...current, tasks: SAMPLE_TASKS }));
     setSelectedTaskId(null);
     setToast("サンプルデータに戻しました");
   }
@@ -3102,13 +2947,6 @@ function App() {
 
   function handleDropOnWeekly(event) {
     event.preventDefault();
-    const inboxId = event.dataTransfer.getData("inbox/id") || event.dataTransfer.getData("application/x-tray-item");
-    if (inboxId) {
-      acceptInboxItem(inboxId, { thisWeek: true });
-      setToast("TRAYからWeeklyに追加しました");
-      return;
-    }
-
     const id = event.dataTransfer.getData("task/id");
     if (!id) return;
     const relatedIds = [id, ...collectAncestorIds(id), ...collectDescendantIds(id)];
@@ -3119,13 +2957,6 @@ function App() {
   function handleDropOnToday(event) {
     event.preventDefault();
     event.stopPropagation();
-    const inboxId = event.dataTransfer.getData("inbox/id") || event.dataTransfer.getData("application/x-tray-item");
-    if (inboxId) {
-      acceptInboxItem(inboxId, { today: true });
-      setToast("TRAYからTodayに追加しました。今日のカレンダーにも表示されます");
-      return;
-    }
-
     const id = event.dataTransfer.getData("task/id");
     if (!id) return;
     upsertTask({ id, scheduledDate: toDateKey(new Date()), today: false, thisWeek: false });
@@ -3198,7 +3029,6 @@ function App() {
   function exitSelectMode() {
     setSelectMode(false);
     setSelectedIds(new Set());
-    setSelectedTrayIds(new Set());
   }
 
   // Shift+クリックの起点。最後にひとりで選んだところから数える。
@@ -3228,44 +3058,6 @@ function App() {
     setSelectedIds(new Set(all.slice(from, to + 1)));
   }
 
-  function onToggleTraySelect(id) {
-    setSelectedTrayIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  function bulkTrayToday() {
-    const ids = [...selectedTrayIds];
-    ids.forEach((id) => acceptInboxItem(id, { today: true }));
-    setToast(`${ids.length}件をTodayに追加しました`);
-    exitSelectMode();
-  }
-
-  function bulkTrayWeekly() {
-    const ids = [...selectedTrayIds];
-    ids.forEach((id) => acceptInboxItem(id, { thisWeek: true }));
-    setToast(`${ids.length}件をWeeklyに追加しました`);
-    exitSelectMode();
-  }
-
-  function bulkTrayDelete() {
-    const ids = [...selectedTrayIds];
-    addSyncLog(`🗑 TRAY一括削除 ${ids.length}件`);
-    ids.forEach((id) => {
-      addTombstone(TOMBSTONE_TRAY_KEY, id);
-      dbDeleteTrayItem(id).then(() => addSyncLog(`✓ TRAY DELETE完了 id=${id.slice(0,8)}`)).catch((e) => addSyncLog(`✗ TRAY DELETE失敗: ${e?.message}`));
-    });
-    commitState((current) => ({
-      ...current,
-      inboxItems: (current.inboxItems || []).filter((i) => !selectedTrayIds.has(i.id)),
-    }));
-    setToast(`${ids.length}件を削除しました`);
-    exitSelectMode();
-  }
-
   function bulkToday() {
     const tKey = toDateKey(new Date());
     commitTasks((prev) => prev.map((t) => selectedIds.has(t.id) ? { ...t, scheduledDate: tKey, today: false, thisWeek: false } : t));
@@ -3290,20 +3082,24 @@ function App() {
     // タスク側の子タスクは親と別に生きるものなので、そのまま残す。
     const ids = [...new Set([...selectedIds].flatMap((id) =>
       taskMap.get(id)?.pageId ? [id, ...collectDescendantIds(id)] : [id]))];
-    // 今日・今週・特定の日に置いてあるものは TRAY に戻す。それ以外は消す。
-    const toTray = ids.filter((id) => { const t = taskMap.get(id); return t && (t.today || t.thisWeek || t.scheduledDate); });
-    const toReallyDelete = ids.filter((id) => !toTray.includes(id));
-    toTray.forEach((id) => {
-      const t = taskMap.get(id);
-      if (t) addInboxItem(t.title);
-    });
-    addSyncLog(`🗑 タスク一括削除 ${toReallyDelete.length}件`);
+    // 今日・今週・特定の日に置いてあるものは、日付を外して TRAY に戻す（タスクは残る）。それ以外は消す。
+    const toTray = new Set(ids.filter((id) => { const t = taskMap.get(id); return t && (t.today || t.thisWeek || t.scheduledDate); }));
+    const toReallyDelete = ids.filter((id) => !toTray.has(id));
+    if (toReallyDelete.length) addSyncLog(`🗑 タスク一括削除 ${toReallyDelete.length}件`);
     toReallyDelete.forEach((id) => {
       addTombstone(TOMBSTONE_TASKS_KEY, id);
       dbDeleteTask(id).then(() => addSyncLog(`✓ タスク DELETE完了 id=${id.slice(0,8)}`)).catch((e) => addSyncLog(`✗ タスク DELETE失敗: ${e?.message}`));
     });
-    if (ids.length) commitTasks((prev) => prev.filter((t) => !ids.includes(t.id)));
-    setToast(`${ids.length}件をTRAYに戻しました`);
+    if (ids.length) {
+      const gone = new Set(toReallyDelete);
+      commitTasks((prev) => prev
+        .filter((t) => !gone.has(t.id))
+        .map((t) => (toTray.has(t.id) ? { ...t, today: false, thisWeek: false, scheduledDate: "" } : t)));
+    }
+    setToast([
+      toTray.size ? `${toTray.size}件をTRAYに戻しました` : "",
+      toReallyDelete.length ? `${toReallyDelete.length}件を消しました` : "",
+    ].filter(Boolean).join("・"));
     exitSelectMode();
   }
 
@@ -3548,22 +3344,21 @@ function App() {
     },
   }), [addBlockBelow, pendingEditId, todayFocus, historyEpoch]);
 
-  const handleMarqueeSelect = useCallback((taskIds, trayIds) => {
+  const handleMarqueeSelect = useCallback((taskIds) => {
     setSelectedIds(new Set(taskIds));
-    setSelectedTrayIds(new Set(trayIds));
   }, []);
 
   // Esc で選択解除
   useEffect(() => {
-    if (selectedIds.size === 0 && selectedTrayIds.size === 0) return;
+    if (selectedIds.size === 0) return;
     function onKey(e) {
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (["input", "textarea", "select"].includes(tag)) return;
-      if (e.key === "Escape") { setSelectedIds(new Set()); setSelectedTrayIds(new Set()); }
+      if (e.key === "Escape") setSelectedIds(new Set());
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedIds, selectedTrayIds]);
+  }, [selectedIds]);
 
   // コマンドは非同期に走ることがある（追加欄では作成の次フレーム）。
   // useMemo で固めると古い tasks を掴んだ upsertTask が残り、
@@ -3780,10 +3575,10 @@ function App() {
   // ⚙ を開いたときだけ数える（千行を毎回なめない）
   const usageLines = useMemo(
     () => (showSettingsPanel ? formatUsage(usageCounts({
-      tasks, inboxItems, projectRules, customBlockTypes, panes, hiddenPanels,
+      tasks, projectRules, customBlockTypes, panes, hiddenPanels,
       drive: hasDrive(),
     })) : []),
-    [showSettingsPanel, tasks, inboxItems, projectRules, customBlockTypes, panes, hiddenPanels],
+    [showSettingsPanel, tasks, projectRules, customBlockTypes, panes, hiddenPanels],
   );
   const [paneLayouts, setPaneLayouts] = useState(() => {
     try { const value = JSON.parse(localStorage.getItem("taskspace-pane-layouts-v1") || "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
@@ -4087,7 +3882,6 @@ function App() {
   // この端末の内容を、全部まとめて送り直す。
   function resendEverything() {
     syncedTasksRef.current = new Map();
-    syncedTrayRef.current = new Map();
     setToast("この端末の内容を Supabase に送り直しています…");
     // 保存は tasks の変化で走るので、同じ中身で作り直して火をつける
     commitTasks((prev) => prev.map((t) => ({ ...t })));
@@ -4224,7 +4018,7 @@ function App() {
               <div className="rounded-lg border border-white/10 bg-white/[0.02]">
                 <div className="sticky top-0 flex items-baseline justify-between gap-2 border-b border-white/10 ts-bg-veil px-2 py-1.5 backdrop-blur">
                   <span className="text-sm font-bold text-neutral-200">TRAY</span>
-                  <span className="text-[10px] text-neutral-500">{tasks.filter(t => !t.archived && !t.pageId).length + inboxItems.length}</span>
+                  <span className="text-[10px] text-neutral-500">{tasks.filter(t => !t.archived && !t.pageId).length}</span>
                 </div>
                 <div className="flex flex-col gap-0.5 px-2 py-2">
                   {(() => {
@@ -4259,23 +4053,6 @@ function App() {
                       />
                     ));
                   })()}
-                  {inboxItems.map((item) => (
-                    <div
-                      key={item.id}
-                      data-tray-id={item.id}
-                      onClick={() => onToggleTraySelect(item.id)}
-                      onDoubleClick={() => acceptInboxItem(item.id)}
-                      className={classNames(
-                        "flex items-start gap-1 rounded px-1.5 py-1 text-[12.5px] transition cursor-pointer hover:bg-white/[0.06]",
-                      )}
-                    >
-                      <span className="mt-0.5 shrink-0 text-[9px] text-neutral-600 font-bold">n</span>
-                      <div className="min-w-0 flex-1">
-                        <div className="break-words text-neutral-300">{item.title}</div>
-                        <div className="text-[9px] text-neutral-600">{item.source}</div>
-                      </div>
-                    </div>
-                  ))}
                 </div>
               </div>
             </div>
@@ -4308,20 +4085,8 @@ function App() {
               }
             }
 
-            const trayEl = (
-              <InboxTray
-                label={sectionLabels.tray}
-                items={inboxItems}
-                updateInboxItem={updateInboxItem}
-                removeInboxItem={removeInboxItem}
-                moveInboxItem={moveInboxItem}
-                addInboxItem={addInboxItem}
-                acceptInboxItem={acceptInboxItem}
-                selectMode={selectMode}
-                selectedTrayIds={selectedTrayIds}
-                onToggleTraySelect={onToggleTraySelect}
-              />
-            );
+            // TRAY の下書きは外した（この並べ方では、TRAY の段は空）
+            const trayEl = null;
             const todayEl = (
               <TodayColumn
                 label={sectionLabels.today}
@@ -4338,8 +4103,7 @@ function App() {
                 setSelectedTaskId={setSelectedTaskId}
                 handleDropOnToday={handleDropOnToday}
                 moveTodayTask={moveTodayTask}
-                acceptInboxItem={acceptInboxItem}
-                returnTaskToTray={returnTaskToTray}
+                unscheduleTask={unscheduleTask}
                 addTask={addTask}
                 selectMode={selectMode}
               />
@@ -4364,8 +4128,7 @@ function App() {
                 handleDropOnWeekly={handleDropOnWeekly}
                 moveWeeklyTask={moveWeeklyTask}
                 addTask={addTask}
-                addInboxItem={addInboxItem}
-                returnTaskToTray={returnTaskToTray}
+                unscheduleTask={unscheduleTask}
                 selectMode={selectMode}
               />
             );
@@ -4996,20 +4759,19 @@ function App() {
 
         {STALL_PROBE && <StallProbe />}
 
-        {(selectedIds.size > 0 || selectedTrayIds.size > 0) && (
+        {selectedIds.size > 0 && (
           <>
           <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-white/20 ts-surface px-3 py-2.5 shadow-2xl max-w-[calc(100vw-1.5rem)] overflow-x-auto scrollbar-none">
             <span className="flex-shrink-0 whitespace-nowrap rounded-full border border-accent-400/30 bg-accent-500/15 px-2 py-0.5 text-[10px] text-accent-100">
-              {selectedIds.size + selectedTrayIds.size}件選択中{selectedTrayIds.size > 0 && selectedIds.size > 0 && <span className="ml-1 text-neutral-400">({selectedTrayIds.size})</span>}
+              {selectedIds.size}件選択中
             </span>
             {getWeekDays().map((date, i) => {
               const dKey = toDateKey(date);
               const isToday = dKey === toDateKey(new Date());
               return (
                 <button key={dKey} onClick={() => {
-                  if (selectedIds.size > 0) commitTasks((prev) => prev.map((t) => selectedIds.has(t.id) ? { ...t, scheduledDate: dKey, today: false, thisWeek: false } : t));
-                  if (selectedTrayIds.size > 0) { const ids = [...selectedTrayIds]; ids.forEach((id) => acceptInboxItem(id, { scheduledDate: dKey })); }
-                  setToast(`${selectedIds.size + selectedTrayIds.size}件を${DAY_LABELS[i]}に追加しました`);
+                  commitTasks((prev) => prev.map((t) => selectedIds.has(t.id) ? { ...t, scheduledDate: dKey, today: false, thisWeek: false } : t));
+                  setToast(`${selectedIds.size}件を${DAY_LABELS[i]}に追加しました`);
                   exitSelectMode();
                 }} className={classNames("flex-shrink-0 rounded-md border px-2 py-1.5 text-xs transition", isToday ? "border-accent-400/40 bg-accent-500/15 text-accent-200 hover:bg-accent-500/25" : "border-white/10 bg-white/[0.05] text-neutral-200 hover:bg-white/[0.12]")}>{DAY_LABELS[i]}</button>
               );
@@ -5041,10 +4803,7 @@ function App() {
                 ))}
               </div>
             )}
-            <button onClick={() => {
-              if (selectedIds.size > 0) bulkDelete();
-              if (selectedTrayIds.size > 0) bulkTrayDelete();
-            }} className="flex-shrink-0 rounded-md border border-red-400/25 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-200 transition hover:bg-red-500/20">Delete</button>
+            <button onClick={bulkDelete} className="flex-shrink-0 rounded-md border border-red-400/25 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-200 transition hover:bg-red-500/20">Delete</button>
             <button onClick={exitSelectMode} className="flex-shrink-0 ml-1 rounded-full border border-white/10 p-1 text-neutral-400 transition hover:bg-white/[0.07] hover:ts-text"><X className="h-3.5 w-3.5" /></button>
           </div>
           </>
@@ -5302,7 +5061,6 @@ function App() {
           <div className="max-w-xs whitespace-pre-wrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-[12.5px] font-medium ts-text shadow-2xl opacity-95">{taskMap.get(activeDrag.id)?.title || "…"}</div>
         )
       )}
-      {activeDrag?.type === "tray" && <div className="max-w-xs whitespace-pre-wrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-[12.5px] font-medium ts-text shadow-2xl opacity-95">{activeDrag.title || "…"}</div>}
       {activeDrag?.type === "column" && <div className="whitespace-nowrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-xs font-semibold ts-text shadow-2xl opacity-95">{activeDrag.label || activeDrag.key}</div>}
     </DragOverlay>
     </DndContext>
@@ -5546,8 +5304,7 @@ function TodayColumn({
   setSelectedTaskId,
   handleDropOnToday,
   moveTodayTask,
-  acceptInboxItem,
-  returnTaskToTray,
+  unscheduleTask,
   addTask,
   wrapClass = "",
   selectMode,
@@ -5559,7 +5316,7 @@ function TodayColumn({
   // Today から外したものは TRAY に戻す
   function removeTodayTask(id) {
     const t = taskMap.get(id);
-    if (t) returnTaskToTray(t);
+    if (t) unscheduleTask(t);
   }
 
   function submitDraft() {
@@ -5644,8 +5401,7 @@ function WeeklyColumn({
   handleDropOnWeekly,
   moveWeeklyTask,
   addTask,
-  addInboxItem,
-  returnTaskToTray,
+  unscheduleTask,
   selectMode,
   selectedIds,
   onToggleSelect,
@@ -5655,7 +5411,7 @@ function WeeklyColumn({
 
   function removeWeeklyTask(id) {
     const t = taskMap.get(id);
-    if (t) returnTaskToTray(t);
+    if (t) unscheduleTask(t);
   }
 
   function submitDraft() {
@@ -5700,173 +5456,6 @@ function WeeklyColumn({
         </div>
       )}
     </aside>
-  );
-}
-
-function InboxTray({ label = "TRAY", items, updateInboxItem, removeInboxItem, moveInboxItem, addInboxItem, acceptInboxItem, selectMode, selectedTrayIds, onToggleTraySelect }) {
-  const [open, setOpen] = useState(true);
-  const [draft, setDraft] = useState("");
-
-  function submitDraft() {
-    addInboxItem(draft);
-    setDraft("");
-  }
-
-  return (
-    <div className="w-full rounded-lg border border-neutral-400/15 bg-neutral-500/[0.055] p-2">
-      <button onClick={() => setOpen((value) => !value)} className="mb-2 flex w-full items-center justify-between gap-2 border-b border-white/10 pb-1.5 text-left">
-        <div className="flex min-w-0 items-center gap-2">
-          {open ? <ChevronDown className="h-4 w-4 text-neutral-500" /> : <ChevronRight className="h-4 w-4 text-neutral-500" />}
-          <span className="truncate text-sm font-semibold text-neutral-300">{label}</span>
-          <span className="rounded-full border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500">{items.length}</span>
-        </div>
-      </button>
-
-      {open && (
-        <div className="flex flex-col gap-2">
-          <div className="flex gap-1">
-            <input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => event.key === "Enter" && submitDraft()}
-              placeholder="Add to TRAY"
-              className="min-w-0 flex-1 rounded border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none placeholder:text-neutral-600"
-            />
-            <button onClick={submitDraft} className="rounded bg-white px-2 py-1.5 text-xs font-medium text-neutral-950">Add</button>
-          </div>
-          <div className="flex flex-col gap-1 pr-1">
-            {items.length === 0 ? (
-              <div className="rounded-md border border-dashed border-white/10 p-3 text-center text-xs text-neutral-600">TRAY is empty</div>
-            ) : (
-              items.map((item) => (
-                <TrayItem
-                  key={item.id}
-                  item={item}
-                  updateInboxItem={updateInboxItem}
-                  removeInboxItem={removeInboxItem}
-                  moveInboxItem={moveInboxItem}
-                  acceptInboxItem={acceptInboxItem}
-                  selectMode={selectMode}
-                  isSelected={selectedTrayIds && selectedTrayIds.has(item.id)}
-                  onToggleSelect={onToggleTraySelect}
-                />
-              ))
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function TrayItem({ item, updateInboxItem, removeInboxItem, moveInboxItem, acceptInboxItem, selectMode = false, isSelected = false, onToggleSelect }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(item.title);
-
-  useEffect(() => {
-    setDraft(item.title);
-  }, [item.id, item.title]);
-
-  const { attributes: trayDragAttrs, listeners: trayDragListeners, setNodeRef: trayDragRef, isDragging: isTrayDragging } = useDraggable({
-    id: `tray-${item.id}`,
-    data: { type: "tray", id: item.id, title: item.title },
-    disabled: editing || selectMode,
-  });
-  const { setNodeRef: trayDropRef, isOver } = useDroppable({ id: `tray-drop-${item.id}`, data: { type: "tray", id: item.id } });
-
-  function commitTitle() {
-    const clean = normalizeTitle(draft);
-    if (!clean) {
-      setDraft(item.title);
-      setEditing(false);
-      return;
-    }
-    if (clean !== item.title) updateInboxItem(item.id, { title: clean });
-    setEditing(false);
-  }
-
-  function cancelTitle() {
-    setDraft(item.title);
-    setEditing(false);
-  }
-
-  // Merge refs
-  function setRefs(el) {
-    trayDragRef(el);
-    trayDropRef(el);
-  }
-
-  return (
-    <div
-      ref={setRefs}
-      {...(!selectMode ? trayDragListeners : {})}
-      {...(!selectMode ? trayDragAttrs : {})}
-      onContextMenu={e => e.preventDefault()}
-      onClick={() => onToggleSelect?.(item.id)}
-      data-draggable
-      data-tray-id={item.id}
-      style={{ userSelect: "none", WebkitUserSelect: "none" }}
-      className={classNames(
-        "group rounded-md border bg-black/20 p-2 transition hover:border-white/20 hover:bg-white/[0.045]",
-        isOver ? "border-white/30 bg-white/[0.06]" : "border-white/10",
-        isTrayDragging && "opacity-40",
-        isSelected && "border-accent-500/50 bg-accent-500/10",
-        selectMode && "cursor-pointer",
-      )}
-    >
-      <div className="flex items-start gap-2">
-        {selectMode ? (
-          <div className={classNames("mt-0.5 h-3.5 w-3.5 shrink-0 rounded border flex items-center justify-center transition", isSelected ? "border-accent-400 bg-accent-500/30" : "border-neutral-600")}>
-            {isSelected && <div className="h-2 w-2 rounded-sm bg-accent-400" />}
-          </div>
-        ) : (
-          <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-grab text-neutral-600 opacity-50 transition group-hover:opacity-100" />
-        )}
-        <div className="min-w-0 flex-1">
-          {editing ? (
-            <input
-              value={draft}
-              autoFocus
-              onClick={(event) => event.stopPropagation()}
-              onMouseDown={(event) => event.stopPropagation()}
-              onChange={(event) => setDraft(event.target.value)}
-              onBlur={commitTitle}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitTitle();
-                  event.currentTarget.blur();
-                }
-                if ((event.key === "Backspace" || event.key === "Delete") && event.currentTarget.value.length === 0) {
-                  event.preventDefault();
-                  removeInboxItem(item.id);
-                  return;
-                }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  cancelTitle();
-                  event.currentTarget.blur();
-                }
-              }}
-              className="ts-row-text w-full rounded border border-white/15 bg-black/30 px-1 py-0.5 text-[12.5px] font-medium leading-[1.35] text-neutral-200 outline-none focus:border-white/35"
-            />
-          ) : (
-            <div
-              onDoubleClick={(e) => { e.stopPropagation(); setEditing(true); }}
-              className="ts-row-text block w-full break-words [overflow-wrap:anywhere] text-left text-[12.5px] font-medium leading-[1.35] text-neutral-200"
-            >
-              {item.title}
-            </div>
-          )}
-        </div>
-        {!selectMode && (
-          <div className="flex shrink-0 gap-1">
-            <button onClick={(e) => { e.stopPropagation(); acceptInboxItem(item.id, { scheduledDate: toDateKey(new Date()) }); }} className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] text-neutral-500 transition hover:border-cyan-300/30 hover:bg-cyan-300/15 hover:text-cyan-100">今日</button>
-            <button onClick={(e) => { e.stopPropagation(); acceptInboxItem(item.id, { thisWeek: true }); }} className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] text-neutral-500 transition hover:border-amber-300/30 hover:bg-amber-300/15 hover:text-amber-100">週</button>
-          </div>
-        )}
-      </div>
-    </div>
   );
 }
 
@@ -9629,7 +9218,7 @@ function DueDatePicker({ value, onChange }) {
 }
 
 // Notion 風のドラッグ範囲選択（マーキー）。
-// 余白から左ドラッグを始めたときだけ矩形を出し、重なったタスク／TRAY行を選択する。
+// 余白から左ドラッグを始めたときだけ矩形を出し、重なったタスクを選択する。
 // タスクカード上から始まったドラッグは dnd-kit の移動なので手を出さない。
 function MarqueeSelect({ onSelect }) {
   const [rect, setRect] = useState(null);
@@ -9638,7 +9227,7 @@ function MarqueeSelect({ onSelect }) {
   useEffect(() => {
     function isInteractive(el) {
       return !!el.closest(
-        "[data-draggable],[data-daytask],[data-task-id],[data-tray-id],[data-span-bar]," +
+        "[data-draggable],[data-daytask],[data-task-id],[data-span-bar]," +
         // 前に出ているもの（ポップアップやメニュー）の上は、本文の空き地ではない。
         // ここを拾っていないと、後ろの一覧まで範囲選択が走る。
         "[data-quick-add-dialog],[data-block-menu],[data-format-bar],[role='dialog']," +
@@ -9675,16 +9264,14 @@ function MarqueeSelect({ onSelect }) {
       setRect(r);
 
       const taskIds = [];
-      const trayIds = [];
-      document.querySelectorAll("[data-task-id],[data-tray-id]").forEach((el) => {
+      document.querySelectorAll("[data-task-id]").forEach((el) => {
         const b = el.getBoundingClientRect();
         const hit = b.left < r.left + r.width && b.right > r.left &&
                     b.top < r.top + r.height && b.bottom > r.top;
         if (!hit) return;
-        const tid = el.getAttribute("data-task-id");
-        if (tid) taskIds.push(tid); else trayIds.push(el.getAttribute("data-tray-id"));
+        taskIds.push(el.getAttribute("data-task-id"));
       });
-      onSelect(taskIds, trayIds);
+      onSelect(taskIds);
     }
 
     function onPointerUp() {

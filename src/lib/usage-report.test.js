@@ -36,10 +36,10 @@ describe("使用状況を数える", () => {
   });
 
   it("題名や本文は出さない", () => {
-    const text = formatUsage(usageCounts({ tasks, inboxItems: [{ id: "i", title: "ひみつ", source: "notion" }] })).join("\n");
+    const text = formatUsage(usageCounts({ tasks: [...tasks, t("s", { title: "ひみつ", memo: "ないしょ" })] })).join("\n");
     expect(text).not.toContain("ひみつ");
+    expect(text).not.toContain("ないしょ");
     expect(text).not.toContain("めも");
-    expect(text).toContain("notion: 1");
   });
 
   it("親が輪になっていても止まらない", () => {

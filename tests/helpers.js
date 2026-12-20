@@ -59,7 +59,6 @@ export function seedData() {
     ],
     categories: [{ key: "WORK", label: "WORK", tone: "sky" }],
     projectRules: {},
-    inboxItems: [{ id: "inbox-1", title: "インボックス行", source: "test", createdAt: t }],
   };
 }
 

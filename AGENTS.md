@@ -51,7 +51,7 @@ npm test -- -g "範囲選択"
 |---|---|---|
 | localStorage | タスク一式 `notion-like-taskdb-prototype-v4`、設定 `taskspace-*` | 5MB で頭打ち。iPad では溢れる |
 | IndexedDB (`taskspace` / `big`) | 大きいアウトライン、消した印、確かめた覚え | `src/lib/localstore.js` |
-| Supabase | `tasks` / `tray_items` / `outline_nodes`（書く）、`project_rules`（繰り返しの予定。⚙ の編集画面から1件ずつ書く）、`categories`（読むだけ。繰り返しの予定の色） | 無くても動く（手元だけで完結する） |
+| Supabase | `tasks` / `outline_nodes`（書く）、`tray_items`（外した下書きの残り。読んで片づけるだけ）、`project_rules`（繰り返しの予定。⚙ の編集画面から1件ずつ書く）、`categories`（読むだけ。繰り返しの予定の色） | 無くても動く（手元だけで完結する） |
 | Google ドライブ | 画像 `images/<年>/<月>/`、控え `backups/` | `src/lib/drive.js` と GAS |
 
 Supabase の列をあとから足したときは、**古い置き場でも動くこと**。
@@ -78,12 +78,15 @@ Supabase の列をあとから足したときは、**古い置き場でも動く
 - 読むのは「前回の続き」だけ。サーバーが書き込みのたびに振る通し番号（`sync_id`）の、カーソルより先を読む
   （`pullChanges` → `collapsePages` → `applyDelta`）。全件を読むのは、写しが無い・照合が食い違った等のときだけ
 - **カーソルを進めてよいのは、届いたぶんを当て終えたときだけ。** 当てられなかったぶん（送信待ちの行）は
-  持ち越して、次に当て直す（`taskCarryRef` / `trayCarryRef`）。持ち越さずにカーソルだけ進めると、その変更は二度と届かない
+  持ち越して、次に当て直す（`taskCarryRef`）。持ち越さずにカーソルだけ進めると、その変更は二度と届かない
 - 読み直しの結果は、読み始めたときとカーソルが同じで、読んでいる間に保存が済んでいないときだけ当てる（`isStalePull`）
 - 確定した姿（IndexedDB の `taskspace-sync`）へ書くのは、手元（localStorage）を保存したあと
 - 受け取り口（Realtime）の通知は合図だけ。届いた行そのものは当てない
 - 純粋な部分は `src/lib/task-pull.js`。触ったら乱数テスト（`src/lib/task-pull.fuzz.test.js`）と
   `sync-tests/task-sync.spec.js` を通す
+- **TRAY の下書き（`tray_items`）は外した**（v1.43.20）。TRAY の段に出るのは、日付も置き場も無いふつうのタスクだけ。
+  向こうに残っている下書きは、同じ id のタスクに変え、そのタスクが向こうに着いてから消す（`settleDrafts` / `src/lib/tray-drafts.js`）。
+  表と差分読みの `tray` は、古い版の端末のために残してある。下書きを足す・直すコードを戻さないこと
 
 ## 画面の作り（ざっくり）
 
