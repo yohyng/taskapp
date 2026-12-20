@@ -8064,7 +8064,7 @@ function TaskChips({ pjTag, big = false, spaced = true }) {
   );
 }
 
-function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
+function SpanBar({ bar, span, leftRound, rightRound, tone, colKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
   // 締め切りの帯（タスク）は、日の列の行と同じく名前の後ろに札を出す
   const taskIndex = React.useContext(TaskMapContext);
   const barTask = bar.kind === "due" && bar.taskId ? taskIndex?.byId?.get(bar.taskId) : null;
@@ -8125,8 +8125,9 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
     };
     const move = (ev) => {
       const col = colAt(ev.clientX);
-      // 最後の列は土日をまとめているので、終わりを伸ばすときは日曜まで
-      const key = edge === "end" && col >= 5 ? dayKeys[6] : dayKeys[Math.min(col, dayKeys.length - 1)];
+      // 土日は1列にまとめているので、終わりを伸ばすときは日曜まで、始まりは土曜から
+      const slot = colKeys[Math.min(col, colKeys.length - 1)];
+      const key = slot && (edge === "end" ? slot.last : slot.first);
       if (key) onChange(bar.taskId, edge, key);
     };
     const up = () => {
@@ -8252,16 +8253,54 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, c
   );
 }
 
+const WEEKDAY_SHORT = ["日", "月", "火", "水", "木", "金", "土"];
+function daysBetween(from, to) {
+  const a = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+  const b = new Date(to.getFullYear(), to.getMonth(), to.getDate());
+  return Math.round((b - a) / 86400000);
+}
+// d から続く7日
+function sevenDaysAt(d) {
+  return Array.from({ length: 7 }, (_, i) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + i));
+}
+// 今週の月曜から shift 日ずらした日を左端にした7日
+function sevenDaysFrom(shift) {
+  const mon = getWeekDays(new Date())[0];
+  return sevenDaysAt(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + shift));
+}
+// 7日を列に分ける。土曜のすぐあとに日曜が来るときは、2日で1列（いままでの並べ方）。
+// 日曜始まりのときは土日が離れるので、7列になる。
+//   slots … 列ごとの日の番号（[0] や [5, 6]）
+//   colOf … 日の番号 → 列の番号
+function daySlots(wDays) {
+  const slots = [];
+  const colOf = [];
+  for (let i = 0; i < wDays.length; i += 1) {
+    if (wDays[i].getDay() === 6 && wDays[i + 1]?.getDay() === 0) {
+      colOf[i] = colOf[i + 1] = slots.length;
+      slots.push([i, i + 1]);
+      i += 1;
+    } else {
+      colOf[i] = slots.length;
+      slots.push([i]);
+    }
+  }
+  return { slots, colOf };
+}
+// 列ごとの最初と最後の日（帯の端を動かすときに使う）
+function slotKeys(wDays, slots) {
+  return slots.map((slot) => ({ first: toDateKey(wDays[slot[0]]), last: toDateKey(wDays[slot[slot.length - 1]]) }));
+}
+
 function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, removeTask, addTask, toggleDone, repeatTone, setSelectedTaskId, selectedTaskId }) {
   const todayKey = toDateKey(new Date());
-  const [weekOffset, setWeekOffset] = useState(0);
+  // 左端の日。今週の月曜から何日ずらしているか（週の矢印は7日、1日ボタンは1日ずつ）。
+  const [shift, setShift] = useState(0);
   const [newTitles, setNewTitles] = useState({});
 
-  const weekDays = useMemo(() => {
-    const base = new Date();
-    base.setDate(base.getDate() + weekOffset * 7);
-    return getWeekDays(base);
-  }, [weekOffset]);
+  const weekDays = useMemo(() => sevenDaysFrom(shift), [shift]);
+  // 今日を左端にするときのずらし幅（日曜に押せば、日曜が左に来る）
+  const todayShift = daysBetween(getWeekDays(new Date())[0], new Date());
 
   function tasksForDay(dateKey, date) {
     return rootTasksForDay({ tasks, dateKey, date, todayKey });
@@ -8296,12 +8335,10 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     for (let i = 0; i < 4; i++) {
       const d = new Date(startMon);
       d.setDate(startMon.getDate() + i * 7);
-      weeks.push(getWeekDays(d));
+      weeks.push(sevenDaysAt(d));
     }
     return weeks;
-  }, [forceMonth, weekOffset]);
-
-  const navigateMonth = (dir) => setWeekOffset((v) => v + dir);
+  }, [forceMonth, weekDays]);
 
   // 帯の端をドラッグしたとき。始まりは scheduledDate、終わりは dueDate。
   // 追い越したら、もう片方を連れていく（逆さまの帯を作らない）。
@@ -8327,7 +8364,9 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     const wKeys = wDays.map(toDateKey);
     const wStart = wKeys[0];
     const wEnd = wKeys[6];
-    const toCol = (key) => { const idx = wKeys.indexOf(key); if (idx < 0) return key < wStart ? 0 : 5; return Math.min(idx, 5); };
+    const { colOf, slots } = daySlots(wDays);
+    const lastCol = slots.length - 1;
+    const toCol = (key) => { const idx = wKeys.indexOf(key); if (idx < 0) return key < wStart ? 0 : lastCol; return colOf[idx]; };
     const dueBars = tasks
       // 完了しても帯は消さない。線を引いて、そのまま置いておく。
       .filter((t) => t.dueDate && !t.archived && t.dueDate >= wStart)
@@ -8365,12 +8404,12 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
           if (matchingKeys.length === 0) return;
           const startCol = toCol(matchingKeys[0]);
           const endCol = toCol(matchingKeys[matchingKeys.length - 1]);
-          ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${wStart}`, label: name, colorKey, startCol, endCol, rangeEndDay: to, extendsLeft: startCol === 0 && matchingKeys[0] === wKeys[0], extendsRight: endCol === 5 && matchingKeys[matchingKeys.length - 1] === wKeys[5] && to !== wDays[Math.min(5, wDays.length - 1)].getDate() });
+          ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${wStart}`, label: name, colorKey, startCol, endCol, rangeEndDay: to, extendsLeft: startCol === 0 && matchingKeys[0] === wKeys[0], extendsRight: endCol === lastCol && matchingKeys[matchingKeys.length - 1] === wKeys[slots[lastCol][0]] && to !== wDays[slots[lastCol][0]].getDate() });
         } else {
           wDays.forEach((d, i) => {
             const key = toDateKey(d);
             if (!ruleMatchesWeekday(rule, d, key)) return;
-            const col = Math.min(i, 5);
+            const col = colOf[i];
             ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${key}`, label: name, colorKey, startCol: col, endCol: col, extendsLeft: false, extendsRight: false });
           });
         }
@@ -8381,9 +8420,10 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
 
   const renderBarRow = (bars, wDays = weekDays) => {
     if (bars.length === 0) return null;
-    const dayKeys = wDays.map(toDateKey);
+    const { slots } = daySlots(wDays);
+    const colKeys = slotKeys(wDays, slots);
     return (
-      <div className="mb-2 grid gap-x-1 gap-y-1" style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}>
+      <div className="mb-2 grid gap-x-1 gap-y-1" style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}>
         {bars.map((bar) => (
           <SpanBar
             key={bar.id}
@@ -8392,9 +8432,9 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
             leftRound={bar.extendsLeft}
             rightRound={bar.extendsRight}
             tone={repeatTone(bar.colorKey).tag}
-            dayKeys={dayKeys}
+            colKeys={colKeys}
             colOffset={0}
-            cols={6}
+            cols={slots.length}
             onChange={setSpanEdge}
             onDone={(id) => { const t = tasks.find((x) => x.id === id); if (t) toggleDone(t); }}
             onMoveToDay={moveBarToDay}
@@ -8409,8 +8449,8 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     const date = wDays[i];
     const dateKey = toDateKey(date);
     return {
-      key: dateKey, dateKey, label: DAY_LABELS[i], date,
-      isToday: dateKey === todayKey, isSat: i === 5, isSun: i === 6, stacked,
+      key: dateKey, dateKey, label: DAY_LABELS[(date.getDay() + 6) % 7], date,
+      isToday: dateKey === todayKey, isSat: date.getDay() === 6, isSun: date.getDay() === 0, stacked,
       tasks: rootTasksForDay({ tasks, dateKey, date, todayKey }),
       // その日に当たる「繰り返しの予定」。時刻の決まっているものは後ろに、時刻順で。
       repeats: Object.entries(projectRules || {})
@@ -8428,37 +8468,60 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     };
   };
 
+  // 1段に全部並べる（土日は1列に重ねる）
+  const renderSlots = (wDays) => {
+    const { slots } = daySlots(wDays);
+    return (
+      <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` }}>
+        {slots.map((slot) => (slot.length === 2 ? (
+          <div key="satsu" className="flex flex-col gap-1">
+            {slot.map((i) => <DayColumn key={i} {...dayColPropsFor(wDays, i, true)} />)}
+          </div>
+        ) : <DayColumn key={slot[0]} {...dayColPropsFor(wDays, slot[0], true)} />))}
+      </div>
+    );
+  };
+
   const firstDay = weekDays[0];
   const lastDay = weekDays[6];
+  // 月曜始まりでないときは、曜日も出す（どこから並んでいるか分かるように）
+  const md = (d) => `${d.getMonth() + 1}/${d.getDate()}${firstDay.getDay() === 1 ? "" : `(${WEEKDAY_SHORT[d.getDay()]})`}`;
   const headerLabel = forceMonth
-    ? (() => { const end = new Date(weekDays[0]); end.setDate(end.getDate() + 27); return `${firstDay.getMonth()+1}/${firstDay.getDate()} - ${end.getMonth()+1}/${end.getDate()}`; })()
-    : `${firstDay.getMonth() + 1}/${firstDay.getDate()} - ${lastDay.getMonth() + 1}/${lastDay.getDate()}`;
+    ? (() => { const end = new Date(weekDays[0]); end.setDate(end.getDate() + 27); return `${md(firstDay)} - ${md(end)}`; })()
+    : `${md(firstDay)} - ${md(lastDay)}`;
+  const navBtn = "rounded border border-white/10 p-1.5 text-neutral-400 hover:bg-white/10 hover:text-neutral-200";
+  const dayBtn = "rounded border border-white/10 px-1.5 py-1 text-[11px] leading-none text-neutral-500 hover:bg-white/10 hover:text-neutral-200";
 
   return (
     <section ref={weekRef} data-week-cols={colsPerRow} className="rounded-lg border border-white/10 bg-white/[0.025] p-2">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-1.5">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => forceMonth ? navigateMonth(-1) : setWeekOffset((v) => v - 1)}
-            className="rounded border border-white/10 p-1.5 text-neutral-400 hover:bg-white/10 hover:text-neutral-200"
-          >
+        <div className="flex items-center gap-1.5" data-week-nav>
+          <button onClick={() => setShift((v) => v - 1)} title="1日前へ" className={dayBtn}>−1日</button>
+          <button onClick={() => setShift((v) => v - 7)} title="前の週へ" className={navBtn}>
             <ChevronLeft className="h-4 w-4" />
           </button>
           <span className="text-sm font-semibold text-neutral-300 min-w-[120px] text-center">{headerLabel}</span>
-          <button
-            onClick={() => forceMonth ? navigateMonth(1) : setWeekOffset((v) => v + 1)}
-            className="rounded border border-white/10 p-1.5 text-neutral-400 hover:bg-white/10 hover:text-neutral-200"
-          >
+          <button onClick={() => setShift((v) => v + 7)} title="次の週へ" className={navBtn}>
             <ChevronRight className="h-4 w-4" />
           </button>
+          <button onClick={() => setShift((v) => v + 1)} title="1日先へ" className={dayBtn}>+1日</button>
         </div>
         <div className="flex items-center gap-2">
-          {weekOffset !== 0 && (
+          {shift !== todayShift && todayShift !== 0 && (
             <button
-              onClick={() => setWeekOffset(0)}
+              onClick={() => setShift(todayShift)}
+              title="今日を左端にして並べる"
               className="text-xs text-neutral-500 hover:text-neutral-300"
             >
-              {forceMonth ? "今日に戻す" : "今週に戻す"}
+              今日から
+            </button>
+          )}
+          {shift !== 0 && (
+            <button
+              onClick={() => setShift(0)}
+              className="text-xs text-neutral-500 hover:text-neutral-300"
+            >
+              今週に戻す
             </button>
           )}
           <button
@@ -8501,12 +8564,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
                 <div key={wStart} className="border-t border-white/[0.06] pt-1.5">
                   <div className="mb-1 text-[10px] text-neutral-600">{wLabel}</div>
                   {renderBarRow(wBars, wDays)}
-                  <div className="grid gap-1" style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}>
-                    {[0, 1, 2, 3, 4].map((i) => <DayColumn key={i} {...dayColPropsFor(wDays, i, true)} />)}
-                    <div className="flex flex-col gap-1">
-                      {[5, 6].map((i) => <DayColumn key={i} {...dayColPropsFor(wDays, i, true)} />)}
-                    </div>
-                  </div>
+                  {renderSlots(wDays)}
                 </div>
               );
             })}
@@ -8515,11 +8573,12 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
       ) : (() => {
         const allBars = computeWeekBars(weekDays);
         const barRow = renderBarRow(allBars);
+        const { slots } = daySlots(weekDays);
+        const colKeys = slotKeys(weekDays, slots);
 
         // 列グループ [groupStart, groupEnd] に対応するバーをスライスして描画
         const renderBarSlice = (groupStart, groupEnd) => {
           const groupSize = groupEnd - groupStart + 1;
-          const dayKeys = weekDays.map(toDateKey);
           const sliceBars = allBars
             .filter((b) => b.endCol >= groupStart && b.startCol <= groupEnd)
             .map((b) => ({
@@ -8540,7 +8599,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
                   leftRound={bar.extendsLeft || bar.sliceExtendsLeft}
                   rightRound={bar.extendsRight || bar.sliceExtendsRight}
                   tone={repeatTone(bar.colorKey).tag}
-                  dayKeys={dayKeys}
+                  colKeys={colKeys}
                   colOffset={groupStart}
                   cols={groupSize}
                   onChange={setSpanEdge}
@@ -8553,10 +8612,12 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
           );
         };
 
-        const numGroups = Math.ceil(6 / colsPerRow);
+        // 広い枠では1段に全部並べる（日曜始まりのときは土日が離れるので7列になる）
+        const perRow = colsPerRow >= 6 ? slots.length : colsPerRow;
+        const numGroups = Math.ceil(slots.length / perRow);
         const responsiveGroups = Array.from({ length: numGroups }, (_, g) => {
-          const groupStart = g * colsPerRow;
-          const groupEnd = Math.min(groupStart + colsPerRow - 1, 5);
+          const groupStart = g * perRow;
+          const groupEnd = Math.min(groupStart + perRow - 1, slots.length - 1);
           return { groupStart, groupEnd };
         });
 
@@ -8566,12 +8627,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
               <div className="overflow-x-auto">
                 <div className="min-w-[480px]">
                   {barRow}
-                  <div className="grid gap-1" style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}>
-                    {[0, 1, 2, 3, 4].map((i) => <DayColumn key={i} {...dayColPropsFor(weekDays, i, true)} />)}
-                    <div className="flex flex-col gap-1">
-                      {[5, 6].map((i) => <DayColumn key={i} {...dayColPropsFor(weekDays, i, true)} />)}
-                    </div>
-                  </div>
+                  {renderSlots(weekDays)}
                 </div>
               </div>
             ) : (
@@ -8582,17 +8638,16 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
                     const groupSize = groupEnd - groupStart + 1;
                     return (
                       <div key={groupStart} className="grid gap-1 min-w-0" style={{ gridTemplateColumns: `repeat(${groupSize}, minmax(0, 1fr))` }}>
-                        {Array.from({ length: groupSize }, (_, j) => {
-                          const dayIdx = groupStart + j;
-                          if (dayIdx === 5) {
+                        {slots.slice(groupStart, groupEnd + 1).map((slot) => {
+                          if (slot.length === 2) {
                             return (
                               <div key="satsu" className="flex flex-col gap-1">
-                                <DayColumn {...dayColPropsFor(weekDays, 5, true)} />
-                                <DayColumn {...dayColPropsFor(weekDays, 6, true)} />
+                                <DayColumn {...dayColPropsFor(weekDays, slot[0], true)} />
+                                <DayColumn {...dayColPropsFor(weekDays, slot[1], true)} />
                               </div>
                             );
                           }
-                          return <DayColumn key={dayIdx} {...dayColPropsFor(weekDays, dayIdx)} />;
+                          return <DayColumn key={slot[0]} {...dayColPropsFor(weekDays, slot[0])} />;
                         })}
                       </div>
                     );
