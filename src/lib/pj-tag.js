@@ -11,6 +11,14 @@
 
 const isHead = (block) => block?.blockType === "column" || !!block?.style?.framed;
 
+// ボードの1列の、画面に出る順。列の見出し（column）は配列のどこにあっても先頭に出す。
+// 箱の中身はこの順で区切る。配列の順のまま区切ると、見出しより前に並んでいる行が
+// 画面では箱の中に見えるのに、箱を動かすと置いていかれる（札も付かない）。
+export function columnDisplayOrder(list) {
+  const head = list.findIndex((b) => b.blockType === "column");
+  return head <= 0 ? list : [list[head], ...list.filter((_, i) => i !== head)];
+}
+
 function rootOf(task, byId) {
   let node = task;
   const seen = new Set();
@@ -36,10 +44,10 @@ export function boxHeadOf(task, tasks, byId = new Map(tasks.map((t) => [t.id, t]
   if (!root?.pageId || !root.rowKey) return null;
   // 見出しの下に字下げして書いた行は、その見出しの箱
   if (isHead(root)) return root.id !== task.id ? root : null;
+  const column = tasks.filter((block) => !block.archived && !block.parentId
+    && block.pageId === root.pageId && block.rowKey === root.rowKey && (block.col ?? 0) === (root.col ?? 0));
   let head = null;
-  for (const block of tasks) {
-    if (block.archived || block.parentId) continue;
-    if (block.pageId !== root.pageId || block.rowKey !== root.rowKey || (block.col ?? 0) !== (root.col ?? 0)) continue;
+  for (const block of columnDisplayOrder(column)) {
     if (isHead(block)) head = block;
     if (block.id === root.id) return head && head.id !== root.id ? head : null;
   }
@@ -75,13 +83,19 @@ export function resolvePjTag(tag, byId) {
 export function computeBoxHeads(tasks) {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const roots = new Map();
-  const current = new Map();
+  const columns = new Map();
   for (const block of tasks) {
     if (block.archived || block.parentId || !block.pageId || !block.rowKey) continue;
     const key = `${block.pageId}|${block.rowKey}|${block.col ?? 0}`;
-    if (isHead(block)) { current.set(key, block); continue; }
-    const head = current.get(key);
-    if (head) roots.set(block.id, head);
+    if (!columns.has(key)) columns.set(key, []);
+    columns.get(key).push(block);
+  }
+  for (const column of columns.values()) {
+    let head = null;
+    for (const block of columnDisplayOrder(column)) {
+      if (isHead(block)) { head = block; continue; }
+      if (head) roots.set(block.id, head);
+    }
   }
   const result = new Map(roots);
   for (const task of tasks) {

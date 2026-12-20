@@ -124,3 +124,36 @@ describe("箱の中の行か", () => {
     expect(boxHeadOf(byId.get("under"), rows).id).toBe("h");
   });
 });
+
+import { columnDisplayOrder } from "./pj-tag.js";
+
+describe("見出しより前に並んでいる行", () => {
+  // 画面では列の見出しを先頭に出すので、配列で見出しより前にいる行も箱の中に見える。
+  // 箱の区切りもその順で見ないと、箱を動かしたときに置いていかれ、札も付かない。
+  const rows = [
+    block("s1", "NOL の立面図", { col: 1 }),
+    block("s2", "モデルデータ", { col: 1 }),
+    head("h", "SEPARATION", "#60a5fa", { col: 1 }),
+    block("s3", "打ち上げ", { col: 1 }),
+    block("kid", "子", { parentId: "s1", rowKey: null }),
+  ];
+
+  it("画面に出る順は、見出しが先頭", () => {
+    expect(columnDisplayOrder(rows.filter((x) => x.rowKey)).map((x) => x.id)).toEqual(["h", "s1", "s2", "s3"]);
+  });
+
+  it("まとめて求めても、1行ずつ求めても、その見出しの箱にいる", () => {
+    const heads = computeBoxHeads(rows);
+    for (const id of ["s1", "s2", "s3", "kid"]) {
+      expect(heads.get(id)?.id, id).toBe("h");
+      expect(boxHeadOf(rows.find((x) => x.id === id), rows)?.id, id).toBe("h");
+    }
+    expect(pjTagFor(rows[0], rows)).toEqual({ headId: "h", label: "SEPARATION", color: "#60a5fa" });
+  });
+
+  it("見出しの無い列は、配列の順のまま", () => {
+    const loose = [block("x", "x"), block("y", "y")];
+    expect(columnDisplayOrder(loose)).toBe(loose);
+    expect(computeBoxHeads(loose).size).toBe(0);
+  });
+});

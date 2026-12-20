@@ -33,7 +33,7 @@ import { collapsePages, isGone, isStalePull, applyTaskEntries, matchesDigest, me
 import { openSyncStore, memorySyncStore, digestPairs } from "./lib/sync-store";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
-import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
+import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox, columnDisplayOrder } from "./lib/pj-tag";
 import { shiftState, sameValue } from "./lib/undo-rebase";
 import { outdentBlocks } from "./lib/outdent";
 import { followUpdates, reloadToLatest, watchForUpdates } from "./lib/app-update";
@@ -3779,7 +3779,8 @@ function App() {
     commitTasks((prev) => {
       const onBoard = (t) => t.pageId === BOARD_PAGE_ID && !t.archived && !t.parentId;
       // その列の中身を、箱の見出しごとに区切る。動かすのは掴んだ箱だけ。
-      const inColumn = prev.filter((t) => onBoard(t) && t.rowKey === fromRowKey && (t.col ?? 0) === fromCol);
+      // 区切りは画面に出る順で見る（見出しより前に並んでいる行も、画面では箱の中にいる）。
+      const inColumn = columnDisplayOrder(prev.filter((t) => onBoard(t) && t.rowKey === fromRowKey && (t.col ?? 0) === fromCol));
       const isHead = (t) => t.blockType === "column" || t.style?.framed;
       const picked = [];
       let taking = !headId;
@@ -3787,8 +3788,13 @@ function App() {
         if (isHead(t)) taking = headId ? t.id === headId : true;
         if (taking) picked.push(t);
       }
-      const movedIds = new Set((picked.length ? picked : inColumn).map((t) => t.id));
+      const movedList = picked.length ? picked : inColumn;
+      const movedIds = new Set(movedList.map((t) => t.id));
       if (!movedIds.size) return prev;
+      // 動かした先でも、見出しが先頭・中身がその下、という画面の順のまま配列に置く。
+      // 配列の順のままだと、見出しより前にいた行が、行き先で上の箱に入って見える。
+      const rank = new Map(movedList.map((t, i) => [t.id, i]));
+      const movingOf = (list) => list.filter((t) => movedIds.has(t.id)).sort((x, y) => rank.get(x.id) - rank.get(y.id));
 
       // 抜けたあとの段は、列番号を詰めておく（穴が空くと並べ替えが狂う）
       const compact = (list) => {
@@ -3801,7 +3807,7 @@ function App() {
       };
       // 配列の中でも、置いた先の段のそばへ移す（段の上下の並びは配列順で決まる）
       const relocate = (list, anchorRowKey, before) => {
-        const moving = list.filter((t) => movedIds.has(t.id));
+        const moving = movingOf(list);
         const rest = list.filter((t) => !movedIds.has(t.id));
         const marks = rest
           .map((t, i) => (onBoard(t) && t.rowKey === anchorRowKey ? i : -1))
@@ -3816,7 +3822,7 @@ function App() {
         let next = prev.map((t) => (movedIds.has(t.id)
           ? { ...t, rowKey: target.rowKey, col: target.col, colWidth: null } : t));
         next = compact(next);
-        const moving = next.filter((t) => movedIds.has(t.id));
+        const moving = movingOf(next);
         const rest = next.filter((t) => !movedIds.has(t.id));
         const marks = rest
           .map((t, i) => (onBoard(t) && t.rowKey === target.rowKey && (t.col ?? 0) === target.col ? i : -1))
@@ -6537,10 +6543,8 @@ function BlockArea({
       // 列の見出しは「列ブロック」。並びが入れ替わっても見出しは先頭に置く。
       // ここを配列の先頭任せにしていたため、並びが変わると別のブロックが
       // 見出しの帯になってしまっていた。
-      r.cols = entries.map(([, v]) => {
-        const head = v.findIndex((b) => b.blockType === "column");
-        return head <= 0 ? v : [v[head], ...v.filter((_, i) => i !== head)];
-      });
+      // 箱を動かすときも同じ順で区切るので、並べ方は columnDisplayOrder にまとめてある。
+      r.cols = entries.map(([, v]) => columnDisplayOrder(v));
     }
     return out;
   }, [blocks]);
