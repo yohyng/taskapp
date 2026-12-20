@@ -123,7 +123,18 @@ function taskFirstCollision(args) {
   // ポインタが重なっている全コンテナを取得（カラム跨ぎでも正確）
   let hits = pointerWithin(args);
   if (hits.length === 0) hits = rectIntersection(args);
-  if (hits.length === 0) hits = closestCenter(args);
+  // どこにも重なっていないときは、指のすぐそば（24px 以内）にあるものだけを候補にする。
+  // 遠くまで探すと、ボードの箱の下の隙間に落としたのに、画面の上の 7days の日付に飛んでいった
+  // （セクションだけが箱から出て、中のタスクが残された）。
+  if (hits.length === 0) {
+    const p = args.pointerCoordinates;
+    const near = (hit) => {
+      const r = args.droppableRects?.get(hit.id);
+      const m = 24;
+      return p && r && p.x >= r.left - m && p.x <= r.left + r.width + m && p.y >= r.top - m && p.y <= r.top + r.height + m;
+    };
+    hits = closestCenter(args).filter(near);
+  }
 
   const activeType = args.active?.data?.current?.type;
   const pick = (types) => hits.filter((h) => types.includes(collisionType(h)));
@@ -1287,6 +1298,9 @@ function App() {
     // 真ん中なら 0 を返して、ふつうの並べ替えに任せる。
     function dropSide() {
       if (!over.rect || !pointer) return 0;
+      // PJ の箱の中の行と箱の見出しは、左右に落としても列を作らない（行のあいだに差し込む）。
+      // 箱の行は横に長いので、左右3割に落ちやすく、箱の並びが崩れていた
+      if (noSideDrop(dst.id)) return 0;
       const r = over.rect;
       const edge = Math.min(r.width * 0.3, 140);
       if (pointer.x < r.left + edge) return -1;
@@ -2900,6 +2914,8 @@ function App() {
   // どちらで完了にしても両方が完了になる。
   // 並び（配列の順）は動かさない。動かすと、箱の中の位置まで変わってしまう。
   const isBoxTask = (task) => isInBox(task, taskMap);
+  // 左右に落として列を作れない行（PJ の箱の中の行と、箱の見出し）
+  const noSideDrop = (id) => boxHeads.has(id) || taskMap.get(id)?.blockType === "column";
   function scheduleInPlace(task, dateKey) {
     upsertTask({ id: task.id, scheduledDate: dateKey, today: false, thisWeek: false });
   }
@@ -3135,7 +3151,11 @@ function App() {
       const target = rest[to];
       // 枠つきの列の頭は見出しなので、その上には入れずに下へ回す。
       const keepHead = !!target.style?.framed && target.rowKey;
-      const next = [...rest];
+      // 子や孫も、親と同じ段・同じ列へ移す（見た目は親の下に付いてくるが、
+      // 覚えている列が古いままだと、箱ごと動かしたときに置き去りになる）
+      const kids = new Set(collectDescendantIds(id));
+      const shape = { rowKey: target.rowKey ?? null, col: target.col ?? 0, colWidth: target.colWidth ?? null };
+      const next = rest.map((t) => (kids.has(t.id) ? { ...t, ...intoPage(t, target.pageId), ...shape } : t));
       next.splice(after || keepHead ? to + 1 : to, 0, {
         ...moved,
         ...intoPage(moved, target.pageId),
@@ -5547,6 +5567,10 @@ function useTaskBlock({
   // 実際に落ちる場所（handleDragEnd）と同じ基準になる。
   // 7days の行は段組みを作らないので、左右ではなく上下だけで判断する。
   const dayRow = dropData?.type === "task-in-day";
+  // PJ の箱の中の行と見出しは、左右に列を作らない（落とし先の計算と同じ）
+  const taskIndexForDrop = React.useContext(TaskMapContext);
+  const noSide = dropData?.type === "page-block"
+    && (!!taskIndexForDrop?.boxHeads?.has(task.id) || task.blockType === "column");
   const [dropHint, setDropHint] = useState(null);
   useEffect(() => {
     if (!isOver || !notionMode) { setDropHint(null); return; }
@@ -5561,8 +5585,8 @@ function useTaskBlock({
         return setDropHint("inside");
       }
       const edge = Math.min(r.width * 0.3, 140);
-      if (ev.clientX < r.left + edge) return setDropHint("left");
-      if (ev.clientX > r.right - edge) return setDropHint("right");
+      if (!noSide && ev.clientX < r.left + edge) return setDropHint("left");
+      if (!noSide && ev.clientX > r.right - edge) return setDropHint("right");
       // トグルは真ん中に落とすと中に入る
       if (task.blockType === "toggle") {
         const band = Math.min(r.height * 0.3, 12);
@@ -5572,7 +5596,7 @@ function useTaskBlock({
     }
     window.addEventListener("pointermove", onMove);
     return () => window.removeEventListener("pointermove", onMove);
-  }, [isOver, notionMode, task.blockType, dayRow]);
+  }, [isOver, notionMode, task.blockType, dayRow, noSide]);
 
   const setRefs = (el) => {
     dragRef(el);
