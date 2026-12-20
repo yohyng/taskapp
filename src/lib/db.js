@@ -1,5 +1,6 @@
 import { supabase, isSupabaseEnabled } from './supabase'
 import { markBoot } from './boot-timing'
+import { isPullPage, PULL_PAGE, PULL_MAX_PAGES } from './task-pull.js'
 
 const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now())
 
@@ -250,6 +251,20 @@ export function absentTaskColumns(rows) {
   return Object.keys(OPTIONAL_FIELD_BY_COLUMN).filter((col) => !(col in sample))
 }
 
+// サーバーが返したままの行から、任意の列の有無を確かめて覚える（全件読みでも差分読みでも同じ扱い）。
+//   無い列 … 送るのをやめて、画面にも知らせられるようにする
+//   ある列 … あとから SQL で足された列も、ここで使い始める（開き直さなくてよい）
+// 行が1つも無いときは分からないので null。
+export function noteTaskColumns(rows) {
+  if (!rows?.length) return null
+  const absentColumns = absentTaskColumns(rows)
+  absentColumns.forEach(disableOptionalColumn)
+  for (const name of Object.keys(OPTIONAL_TASK_COLUMNS)) {
+    if (!absentColumns.includes(name)) optionalColumnSupported[name] = true
+  }
+  return absentColumns
+}
+
 export function fieldsForColumns(cols) {
   return cols.map((c) => OPTIONAL_FIELD_BY_COLUMN[c]).filter(Boolean)
 }
@@ -294,6 +309,73 @@ export async function loadMetaFromSupabase() {
   }
 }
 
+// --- 差分読み（docs/task-sync-design.md の段 2）---
+
+function looksLikeMissingSyncRpc(error) {
+  if (!error) return false
+  const text = `${error.message ?? ''} ${error.details ?? ''} ${error.hint ?? ''} ${error.code ?? ''}`
+  return /PGRST202|42883/.test(text) || (/taskspace_sync_(pull|digest)/i.test(text) && /not find|does not exist/i.test(text))
+}
+
+let bootPullMarked = false
+// 通し番号（cursor）の続きを読む。tasks・tray_items・消した記録を、尽きるまでページを重ねて返す。
+// cursor が 0 なら全件になる（同じ入口）。
+//   { pages, absentColumns } … 読めた（サーバーが返したままのページの並び）。
+//                        absentColumns は置き場に無い任意の列。タスクの行が1つも届かなければ null（分からない）
+//   { missing: true } … サーバーに関数が無い（段 1 の SQL がまだ流れていない）
+//   { error }         … 通信などで読めなかった
+//   null              … Supabase を使っていない
+export async function pullChanges(cursor = 0, { limit = PULL_PAGE, maxPages = PULL_MAX_PAGES } = {}) {
+  if (!isSupabaseEnabled) return null
+  const started = nowMs()
+  const pages = []
+  let at = Number(cursor) || 0
+  try {
+    for (let i = 0; i < maxPages; i += 1) {
+      const { data, error } = await supabase.rpc('taskspace_sync_pull', { p_cursor: at, p_limit: limit })
+      if (error) {
+        if (looksLikeMissingSyncRpc(error)) return { missing: true, error }
+        console.error('[db] sync pull error', error)
+        return { error }
+      }
+      if (!isPullPage(data)) return { error: new Error('差分読みの返事が読めない形でした') }
+      pages.push(data)
+      if (!data.has_more) {
+        if (!bootPullMarked) {
+          bootPullMarked = true
+          const count = pages.reduce((n, p) => n + p.tasks.length + p.tray.length + p.deleted.length, 0)
+          markBoot('タスク読込', nowMs() - started, `${cursor ? '差分' : '全件'}${count}行`)
+        }
+        // 行はサーバーが to_jsonb で返すので、表にある列はすべてキーとして入っている
+        const sample = pages.find((p) => p.tasks.length)?.tasks
+        return { pages, absentColumns: noteTaskColumns(sample) }
+      }
+      const next = Number(data.next_cursor)
+      // 続きがあると言いながら番号が進まないなら、同じページを読み続けてしまう
+      if (!(next > at)) return { error: new Error('差分読みの番号が進みませんでした') }
+      at = next
+    }
+    return { error: new Error('差分読みが終わりませんでした（ページが多すぎます）') }
+  } catch (err) {
+    console.error('[db] sync pull exception', err)
+    return { error: err }
+  }
+}
+
+// 照合。サーバーにある行の「先頭の番号・件数・id:番号 のハッシュ」を返す。
+//   { digest } / { missing: true } / { error } / null（pullChanges と同じ）
+export async function syncDigest() {
+  if (!isSupabaseEnabled) return null
+  try {
+    const { data, error } = await supabase.rpc('taskspace_sync_digest')
+    if (error) return looksLikeMissingSyncRpc(error) ? { missing: true, error } : { error }
+    if (!data || typeof data !== 'object' || !data.tasks || !data.tray) return { error: new Error('照合の返事が読めない形でした') }
+    return { digest: data }
+  } catch (err) {
+    return { error: err }
+  }
+}
+
 let bootLoadMarked = false
 export async function loadFromSupabase() {
   if (!isSupabaseEnabled) return null
@@ -324,13 +406,7 @@ export async function loadFromSupabase() {
     // 列が無いと分かったら、送るのをやめて画面にも知らせる。
     // 保存でエラーになるまで待たずに、読み込んだ時点で気づける。
     // 逆に、あとから SQL で足された列は、次の読み直しで使い始める（開き直さなくてよい）。
-    const absentColumns = absentTaskColumns(taskRows)
-    absentColumns.forEach(disableOptionalColumn)
-    if (taskRows.length) {
-      for (const name of Object.keys(OPTIONAL_TASK_COLUMNS)) {
-        if (!absentColumns.includes(name)) optionalColumnSupported[name] = true
-      }
-    }
+    const absentColumns = noteTaskColumns(taskRows) ?? []
 
     // 起動の内訳は最初の1回だけ。読み直しのたびに足すと、内訳が埋まってしまう。
     if (!bootLoadMarked) { bootLoadMarked = true; markBoot('タスク読込', nowMs() - started, `${taskRows.length}行`) }

@@ -27,7 +27,9 @@ import { readSketchDraft, sketchFile, SKETCH_DRAFT_KEY } from "./lib/sketch";
 import { hasDrive, uploadToDrive } from "./lib/drive";
 import { bootMarks, formatBootMarks, markBoot, longTaskSummary, heartbeatSummary } from "./lib/boot-timing";
 import { retryDelay } from "./lib/save-retry";
-import { rowHash, isPending, mergeRemoteRows, removeRemoteRow, serializeSynced, parseSynced } from "./lib/task-merge";
+import { rowHash, isPending, mergeRemoteRows, serializeSynced, parseSynced } from "./lib/task-merge";
+import { collapsePages, isGone, isStalePull, applyTaskEntries, applyTrayEntries, replaceTray, matchesDigest, mergeEntries, carryAfterFull, durableCursor } from "./lib/task-pull";
+import { openSyncStore, memorySyncStore, digestPairs } from "./lib/sync-store";
 import { repairOrderKeys, sortByOrderKey, isKeyedOrder } from "./lib/order-key";
 import { carryOverToToday, isCarriedOver } from "./lib/carry-over";
 import { pjTagFor, styleWithPjTag, resolvePjTag, computeBoxHeads, isInBox } from "./lib/pj-tag";
@@ -36,7 +38,7 @@ import { outdentBlocks } from "./lib/outdent";
 import { followUpdates, reloadToLatest, watchForUpdates } from "./lib/app-update";
 import { onFetchTimeout } from "./lib/fetch-timeout";
 import { usageCounts, formatUsage } from "./lib/usage-report";
-import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
+import { accountInfo, columnSupported, loadMetaFromSupabase, pullChanges, syncDigest } from "./lib/db";
 import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, upsertProjectRule as dbUpsertProjectRule, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { repeatInfoFromKey } from "./lib/repeat-rules";
@@ -92,6 +94,15 @@ function addTombstone(key, id) {
 
 function getTombstoneSet(key) {
   try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')) } catch { return new Set() }
+}
+
+// 名指しで外す（取り消しで手元に戻った行・向こうに無いと分かった行）
+function dropTombstones(key, ids) {
+  if (!ids.length) return
+  try {
+    const drop = new Set(ids)
+    localStorage.setItem(key, JSON.stringify([...getTombstoneSet(key)].filter(id => !drop.has(id))))
+  } catch { /* 書けなければ印は残る（次の機会にまた外す） */ }
 }
 
 // Supabaseから削除が完了したIDはtombstoneから除去
@@ -191,6 +202,18 @@ const SYNCED_TASKS_KEY = "taskspace-synced-tasks-v1";
 // 入る前に各端末が勝手に振ると、端末ごとの崩れた並びを送り合ってしまう。
 function orderKeysOn(rows) {
   return columnSupported("order_key") && isKeyedOrder(rows);
+}
+// 読み直しのうち、変わりが無ければログに残さないもの（何度も起きるので、残すと埋まる）。
+const QUIET_PULLS = new Set(["定期", "通知", "送信後", "照合"]);
+// サーバーから届いたままの行を、全件読みの結果の形に直す。
+// 並びは読むたびに変わらないよう決めておく（タスクは id 順、TRAY は sort_order・id 順）。
+function remoteFromRows(taskRows, trayRows, absentColumns) {
+  const byId = (x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+  return {
+    absentColumns: absentColumns || [],
+    tasks: taskRows.slice().sort(byId).map(rowToTask),
+    inboxItems: trayRows.slice().sort((x, y) => ((x.sort_order ?? Infinity) - (y.sort_order ?? Infinity)) || byId(x, y)).map(rowToTray),
+  };
 }
 // 向こうから届いた行を当てたあと、キーの順に並べ直す（段に入っているときだけ）。
 function arrangeByKeys(rows) {
@@ -1532,7 +1555,15 @@ function App() {
   // Supabase load が完了するまで保存を抑制するフラグ
   const supabaseReadyRef = useRef(false);
   // サーバーと同期済みの状態（id -> JSON署名）。変更行だけをupsertするために使う
-  const syncedTasksRef = useRef(new Map());
+  // タスクのぶんは端末に残してあるので、開いた時点で読んでおく（読む前に書き戻すと、覚えを空で上書きする）。
+  // 覚えが無い端末（初めて・キャッシュを消した）は、最初の読み込みで向こうを丸ごと採る。
+  const syncedTasksRef = useRef(null);
+  const hasSyncedMemoryRef = useRef(false);
+  if (syncedTasksRef.current === null) {
+    const remembered = parseSynced(localStorage.getItem(SYNCED_TASKS_KEY));
+    hasSyncedMemoryRef.current = !!remembered;
+    syncedTasksRef.current = remembered || new Map();
+  }
   const syncedTrayRef = useRef(new Map());
 
   function sig(obj) { return JSON.stringify(obj); }
@@ -1603,8 +1634,30 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    // 繰り返しの予定とその色は、手元に控えるだけ。この画面から書き換える所は無いので向こうへは送らない。
+    // 消したあと取り消しで戻した行は、もう「消した行」ではない。印を外さないと、
+    // 保存のたびに「送ってすぐ消す」を繰り返し、ほかの端末には戻らないままになる。
+    // 「揃った姿」の覚えも外す（消したのが向こうへ届いていれば、もう向こうには無い。作り直した行として送る）。
+    // 描画の写しではなく最新（stateRef）で見る。消す操作の途中の、古い描画で外してしまわないように。
+    const liveTaskIds = new Set((stateRef.current?.tasks || tasks).map((t) => t.id));
+    const revived = [...getTombstoneSet(TOMBSTONE_TASKS_KEY)].filter((id) => liveTaskIds.has(id));
+    if (revived.length) {
+      dropTombstones(TOMBSTONE_TASKS_KEY, revived);
+      const next = new Map(syncedTasksRef.current);
+      revived.forEach((id) => next.delete(id));
+      syncedTasksRef.current = next;
+      persistSyncedSoon();
+    }
+    const liveTrayIds = new Set((stateRef.current?.inboxItems || inboxItems).map((i) => i.id));
+    const revivedTray = [...getTombstoneSet(TOMBSTONE_TRAY_KEY)].filter((id) => liveTrayIds.has(id));
+    if (revivedTray.length) {
+      dropTombstones(TOMBSTONE_TRAY_KEY, revivedTray);
+      revivedTray.forEach((id) => syncedTrayRef.current.delete(id));
+    }
+    // 繰り返しの予定とその色は、手元に控えるだけ（予定は編集画面から1件ずつ直に送る）。
     saveLocal({ tasks, categories, projectRules, inboxItems });
+    // 差分読みの写しとカーソルは、手元を保存したあとに書く。先に書くと、ここで落ちたときに
+    // 「受け取ったことになっているのに手元に無い」行ができる。あとなら、読み直すだけで済む。
+    flushBase();
     if (supabaseReadyRef.current) {
       clearTimeout(supabaseSaveTimer.current);
       supabaseSaveTimer.current = setTimeout(() => {
@@ -1635,6 +1688,10 @@ function App() {
             saveFailRef.current = 0;
             rememberSent(changedTasks, deletedTaskIds);
             rememberSynced(null, inboxItems);
+            // 保存が1回済んだ。飛んでいる読み直しの返事は、保存の前の姿かもしれないので捨てさせる。
+            saveGenRef.current += 1;
+            // 自分の書き込みのぶんもカーソルを進めておく（受け取り口が切れていても進むように）
+            if (changedTasks.length || changedInbox.length || deletedTaskIds.length || deletedTrayIds.length) nudgePull("送信後");
           }
           // 置き場が無い項目は黙って落としている。気づけないので一度だけ知らせる。
           const missing = getMissingOptionalColumns();
@@ -1665,12 +1722,13 @@ function App() {
   //   読み直し       … 取りこぼした変更を拾う。送信待ちは巻き戻さない
   // 端末に「前回揃った姿」の覚えがあれば、どちらも突き合わせで当てる。
   // 覚えが無い（初めて・キャッシュを消した）ときだけ、向こうを丸ごと採る。
-  function applyRemote(remote, { initial, reason = "" }) {
+  //   keepColumns … 列の有無は見直さない（手元の写しを当て直すとき。写しの行は、列を足す前の形のことがある）
+  function applyRemote(remote, { initial, reason = "", quiet = false, keepColumns = false }) {
     if (remote.tasks === undefined) return;
     const deletedTasks = getTombstoneSet(TOMBSTONE_TASKS_KEY);
     const remoteTaskIds = new Set((remote.tasks || []).map((t) => t.id));
     // 置き場に無い列は、読み直しのたびに見直す（SQL で足した列に、開き直さず気づく）
-    let hardFields = initial ? absentFieldsRef.current : fieldsForColumns(remote.absentColumns || []);
+    let hardFields = initial || keepColumns ? absentFieldsRef.current : fieldsForColumns(remote.absentColumns || []);
     if (!initial) absentFieldsRef.current = hardFields;
     let softFields = [];
     if (initial) {
@@ -1703,7 +1761,7 @@ function App() {
       hardFields.length || softFields.length ? mergeKeepingLocal(incoming, here, hardFields, softFields) : incoming
     );
     const incomingTasks = (remote.tasks || []).map(normalizeTask);
-    const remembered = initial ? parseSynced(localStorage.getItem(SYNCED_TASKS_KEY)) : syncedTasksRef.current;
+    const remembered = initial && !hasSyncedMemoryRef.current ? null : syncedTasksRef.current;
 
     if (initial && !remembered) {
       // 覚えが無い：向こうを丸ごと採る。並びはこの端末の覚えを被せる。
@@ -1715,6 +1773,7 @@ function App() {
       // 「同期済み」には向こうの姿を覚えておく。手元を残したぶんは差分として
       // 残るので、列ができていれば次の保存で送られる。
       rememberSynced(incoming, null);
+      hasSyncedMemoryRef.current = true;
       return;
     }
 
@@ -1741,80 +1800,493 @@ function App() {
     // 画面に戻った・繋ぎ直したときは、変わりが無くても残す。残さないと
     // 「読み直して何も無かった」のか「読み直していない」のか、端末の上で見分けられない。
     // （定期のぶんは10分ごとに並ぶだけなので残さない）
-    else if (!initial && reason !== "定期") addSyncLog(`🔄 ${label}：変わりなし`);
+    else if (!initial && !quiet && !QUIET_PULLS.has(reason)) addSyncLog(`🔄 ${label}：変わりなし`);
     if (got.heldRemovals.length) addSyncLog(`⚠ 向こうに無い行が${got.heldRemovals.length}件。読み損ないの恐れがあるので、消さずに残しました`);
   }
 
+  // TRAY に送信待ち（書きかけ・並べ替え・足したばかり）があるか。
+  function trayPending() {
+    const mine = snapshot().inboxItems || [];
+    return mine.some((item, idx) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }));
+  }
   // TRAY の読み直し。並びは向こうの sort_order が持っているので、
   // 手元に送信待ちが無いときだけ、向こうの形に揃える。
+  // 当てたら true。送信待ちがあって当てなかったら false（差分読みは、届いたぶんを持ち越す）。
   function applyRemoteTray(remote, { initial }) {
-    if (remote.inboxItems === undefined) return;
+    if (remote.inboxItems === undefined) return true;
     const deletedTray = getTombstoneSet(TOMBSTONE_TRAY_KEY);
     const remoteTrayIds = new Set((remote.inboxItems || []).map((i) => i.id));
     if (initial) pruneTombstones(TOMBSTONE_TRAY_KEY, remoteTrayIds);
     if (!initial) {
+      if (trayPending()) return false;
       const mine = snapshot().inboxItems || [];
-      const pending = mine.some((item, idx) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }));
-      if (pending) return;
+      // 中身が同じなら、いまの配列のまま（描き直さない）
+      const got = replaceTray({ local: mine, remote: remote.inboxItems || [], tombstones: deletedTray, known: new Set(mine.map((i) => i.id)) });
+      if (got.changed) commitRemoteTray(got.items);
+      rememberSynced(null, got.items);
+      return true;
     }
     const appliedTray = (remote.inboxItems || []).filter((i) => !deletedTray.has(i.id));
-    setInboxItems(appliedTray);
+    commitRemoteTray(appliedTray);
     rememberSynced(null, appliedTray);
+    return true;
   }
 
-  // 読み直し（取りこぼしの回収）。画面に戻ったとき・通信が戻ったとき・
-  // ときどき。起動の読み込みが失敗していたときの、やり直しも兼ねる。
+  // 読み直し（docs/task-sync-design.md の段 2：差分読み）。
+  //
+  // サーバーは書き込みのたびに通し番号を振っている。端末は「どこまで受け取ったか」（カーソル）を
+  // 覚えておき、その続きだけを読む。消えた行も同じ番号の列で届くので、全件を読まなくてよい。
+  //   起動・画面に戻った・通信が戻った・1分ごと … 続きを読む
+  //   受け取り口（Realtime）の通知 … 合図にだけ使う。届いた行は当てず、続きを読みにいく
+  //   全件を読むのは … 写しが無い端末の初回／照合が合わなかったとき／向こうの番号が戻ったとき
+  // 起動の読み込みが失敗していたときの、やり直しも兼ねる。
   const pullingRef = useRef(false);
   const lastPullRef = useRef(0);
-  // 起動の読み込み（まだ読めていない）以外は、前回から20秒はあける。
-  // 画面を行き来するたびに全件（930件）を読むと、置き場にも通信量にも重い。
+  // サーバーに差分読みの関数が無い（SQL を流す前・外したあと）。全件読みで動く。
+  const deltaOffRef = useRef(false);
+  // 前回からあける間。差分は軽いので短い。全件読み（関数が無いとき）は重いので20秒。
   // （試験では待ち時間を変えられるようにしてある）
-  const pullGap = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspacePullGapMs) ? window.__taskspacePullGapMs : 20_000);
+  const pullGap = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspacePullGapMs)
+    ? window.__taskspacePullGapMs : (deltaOffRef.current ? 20_000 : 3_000));
   // 読み込みが返ってこないときに打ち切るまで。スマホを裏に回している間に
   // 通信が切れると、返事が来ないまま待ち続けることがある。打ち切らないと
   // 「読み込み中」のまま次の読み直しがすべて素通りになり、開き直すまで何も入らない
   // （起動の読み込みなら、送るほうも始まらない）。
   const pullTimeout = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspacePullTimeoutMs) ? window.__taskspacePullTimeoutMs : 45_000);
-  async function pullRemote(reason) {
-    if (pullingRef.current) return;
-    if (supabaseReadyRef.current && Date.now() - lastPullRef.current < pullGap()) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    pullingRef.current = true;
-    try {
-      const initial = !supabaseReadyRef.current;
-      const limit = pullTimeout();
+  // 通知が続けて来ても、読みにいくのは1回にまとめる。
+  const nudgeDelay = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspaceNudgeMs) ? window.__taskspaceNudgeMs : 250);
+
+  // 確定した姿（サーバーから届いたままの行）とカーソルの置き場。IndexedDB にあり、書くのは差分読みだけ。
+  const syncStoreRef = useRef(null);
+  const syncStoreOpening = useRef(null);
+  // カーソル。手元に当てた時点で進め、置き場へは手元を保存したあとに書く。
+  const cursorRef = useRef(0);
+  // 保存が1回済むたびに進む番号。読んでいる間に進んだら、その返事は捨てる。
+  const saveGenRef = useRef(0);
+  // 走っている読み直しの番号。追い越されたほうの返事は捨てる。
+  const pullRunRef = useRef(0);
+  const pullStartedRef = useRef(0);
+  const pullAgainRef = useRef(null);
+  // 裏にいる間に読みそこねた。戻ったら、間をあけずに読む。
+  const pullMissedRef = useRef(false);
+  const nudgeTimer = useRef(null);
+  // 置き場へ書くのを待っているぶん（順に書く）。
+  const baseQueueRef = useRef([]);
+  const baseChainRef = useRef(Promise.resolve());
+  const baseFailLoggedRef = useRef(false);
+  // 持ち越し。送信待ちの行には、届いた値を当てない。けれどカーソルは先へ進むので、
+  // 当てなかったぶんを覚えておき、次の読み直しで当て直す
+  // （送れば、その折り返しが取って代わる。送らずに元へ戻したら、ここで向こうの値が入る）。
+  // 走っている間だけの覚えなので、置き場のカーソルは持ち越しの手前で止めておく。
+  const taskCarryRef = useRef([]);
+  const trayCarryRef = useRef([]);
+
+  function ensureSyncStore() {
+    if (!syncStoreOpening.current) {
+      // 誰の写しかを確かめてから開く。ログインの確認が返ってこないときは、覚えを持たない置き場で続ける
+      // （開くたびに全件を読むだけ。写しを別人のものと取り違えるよりよい）。
       let timer = null;
-      const late = Symbol("late");
-      const remote = await Promise.race([
-        loadFromSupabase(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(late), limit); }),
+      const who = Promise.race([
+        accountInfo().catch(() => null),
+        new Promise((resolve) => { timer = setTimeout(() => resolve("late"), 3000); }),
       ]).finally(() => clearTimeout(timer));
-      lastPullRef.current = Date.now();
-      if (remote === late) {
-        const secs = Math.round(limit / 1000);
-        addSyncLog(initial
-          ? `⚠ Supabase読込が${secs}秒たっても返ってこないので打ち切りました（手元で続けます。あとで読み直します）`
-          : `⚠ 読み直しが${secs}秒たっても返ってこないので打ち切りました（${reason}）`);
+      syncStoreOpening.current = who
+        .then((info) => (info === "late" || !info?.enabled ? memorySyncStore() : openSyncStore(`${info.ref || "?"}:${info.userId || "?"}`)))
+        .catch(() => memorySyncStore())
+        .then((store) => {
+          syncStoreRef.current = store;
+          cursorRef.current = store.cursor;
+          if (store.failed) addSyncLog(`⚠ この端末に写しを残せません（${store.failed}）。開くたびに全件を読みます`);
+          return store;
+        });
+    }
+    return syncStoreOpening.current;
+  }
+  function queueBase(item) {
+    baseQueueRef.current.push(item);
+    // 画面に変わりが無いときは保存が走らないので、少し待って自分で書く
+    setTimeout(flushBase, 1000);
+  }
+  function flushBase() {
+    const store = syncStoreRef.current;
+    const items = baseQueueRef.current;
+    if (!store || !items.length) return;
+    baseQueueRef.current = [];
+    baseChainRef.current = baseChainRef.current.then(async () => {
+      for (const item of items) await store.commit(item);
+    }).catch((error) => {
+      // 書けなくても、この回は続けられる（手元には当たっている）。次に開いたときの照合で直る。
+      if (baseFailLoggedRef.current) return;
+      baseFailLoggedRef.current = true;
+      addSyncLog(`⚠ 写しを残せませんでした（${error?.message || error}）`);
+    });
+  }
+  // 写しを捨てて、次の読み直しを全件にする。
+  function resetSyncStore() {
+    baseQueueRef.current = [{ reset: true, entries: [], cursor: 0 }];
+    cursorRef.current = 0;
+    flushBase();
+  }
+  // 列の控えがそろっているか。列を足した直後の1回は、全件読みの側で「手元を優先して送り直す」処理をする。
+  function knownColumnsSettled() {
+    try {
+      const known = JSON.parse(localStorage.getItem(MISSING_COLUMNS_KEY) ?? "null");
+      return Array.isArray(known) && known.length === 0;
+    } catch { return false; }
+  }
+
+  //   nudge  … 通知や送信のあと。軽いので間をあけない
+  //   resume … 画面に戻った・通信が戻った・定期。前の読み直しが返ってこないままなら、待たずに読み直す
+  async function pullRemote(reason, { nudge = false, resume = false } = {}) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      pullMissedRef.current = true;
+      return;
+    }
+    if (pullingRef.current) {
+      const stuck = resume && Date.now() - pullStartedRef.current > 8000;
+      if (!stuck) {
+        // 合図は落とさない。読んでいる間に届いたぶんは、いまの返事に入っていないかもしれないので、
+        // 済んだらもう一度読む。起動や画面に戻ったときの読み直しは、走っている1回に任せる。
+        if (nudge) pullAgainRef.current = pullAgainRef.current || reason;
         return;
       }
-      if (!remote) {
-        addSyncLog(initial ? "⚠ Supabase読込失敗（手元で続けます。つながったら読み直します）" : `⚠ 読み直しできませんでした（${reason}）`);
-        return;
-      }
-      if (initial) addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks || []).length}件 tray:${(remote.inboxItems || []).length}件`);
-      applyRemote(remote, { initial, reason });
-      applyRemoteTray(remote, { initial });
-      if (initial) {
-        applyRemoteMeta(remote);
-        // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
-        supabaseReadyRef.current = true;
-        // 読み込みの途中で繰り返しの予定を触っていたら、上では当てていない。書き込みが済んだ今の一覧を読み直す。
-        if (ruleGenRef.current > 0) scheduleMetaReload();
-      }
+    } else if (!nudge && !pullMissedRef.current && supabaseReadyRef.current && Date.now() - lastPullRef.current < pullGap()) {
+      return;
+    }
+    pullMissedRef.current = false;
+    const run = ++pullRunRef.current;
+    pullingRef.current = true;
+    pullStartedRef.current = Date.now();
+    try {
+      await pullOnce(reason, run);
     } finally {
-      pullingRef.current = false;
+      if (run === pullRunRef.current) {
+        pullingRef.current = false;
+        const again = pullAgainRef.current;
+        pullAgainRef.current = null;
+        if (again) nudgePull(again);
+      }
     }
   }
+  async function pullOnce(reason, run) {
+    const initial = !supabaseReadyRef.current;
+    await ensureSyncStore();
+    if (run !== pullRunRef.current) return;
+    if (deltaOffRef.current) { await pullLegacy(reason, run, initial); return; }
+    // 起動のとき、続きだけで済ませてよいのは「写し・揃った姿の覚え・列の控え」がそろっている端末。
+    // どれかが欠けていたら、写しを捨てて全件を読む（いままでの起動と同じ道）。
+    if (initial && cursorRef.current > 0 && !(hasSyncedMemoryRef.current && knownColumnsSettled())) resetSyncStore();
+    // TRAY は「揃った姿」を端末に残していない。続きから始めるときは、写しの TRAY を元にする。
+    let baseTray = null;
+    if (initial && cursorRef.current > 0) {
+      try {
+        await baseChainRef.current;
+        baseTray = await syncStoreRef.current.all("tray");
+      } catch { baseTray = null; }
+      if (run !== pullRunRef.current) return;
+      if (!baseTray) resetSyncStore();
+    }
+    const from = cursorRef.current;
+    const mode = from === 0 ? "full" : "delta";
+    const saveGenAtStart = saveGenRef.current;
+    const limit = pullTimeout();
+    let timer = null;
+    const late = Symbol("late");
+    const got = await Promise.race([
+      pullChanges(from),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(late), limit); }),
+    ]).finally(() => clearTimeout(timer));
+    // 待たずに読み直したほうが先に進んでいる。こちらの返事は捨てる
+    if (run !== pullRunRef.current) return;
+    lastPullRef.current = Date.now();
+    if (got === late) {
+      const secs = Math.round(limit / 1000);
+      addSyncLog(initial
+        ? `⚠ Supabase読込が${secs}秒たっても返ってこないので打ち切りました（手元で続けます。あとで読み直します）`
+        : `⚠ 読み直しが${secs}秒たっても返ってこないので打ち切りました（${reason}）`);
+      return;
+    }
+    if (got?.missing) {
+      deltaOffRef.current = true;
+      addSyncLog("⚠ 向こうに差分読みの関数がありません。全件読みで続けます（docs/sql/task-sync-v1.sql を流すと差分になります）");
+      await pullLegacy(reason, run, initial);
+      return;
+    }
+    if (!got || got.error) {
+      addSyncLog(initial ? "⚠ Supabase読込失敗（手元で続けます。つながったら読み直します）" : `⚠ 読み直しできませんでした（${reason}）`);
+      return;
+    }
+    let batch;
+    try {
+      batch = collapsePages(got.pages, from);
+    } catch (error) {
+      addSyncLog(`⚠ 読み直しの返事を読めませんでした（${error?.message || error}）`);
+      return;
+    }
+    batch.absentColumns = got.absentColumns || null;
+    if (mode === "delta" && batch.absentColumns) {
+      // 置き場の列が、この端末の覚えと変わった（SQL で列を足した・外した）。
+      // 列の有無で当て方が変わるので、いままで通り全件読みの道で当て直す。
+      const now = fieldsForColumns(batch.absentColumns).slice().sort().join(",");
+      const known = absentFieldsRef.current.slice().sort().join(",");
+      if (now !== known) {
+        addSyncLog("🩹 向こうの列がこの端末の覚えと違うので、全件を読み直します");
+        resetSyncStore();
+        pullAgainRef.current = reason;
+        return;
+      }
+    }
+    if (batch.head < from) {
+      // バックアップから戻した等。手元のカーソルが指す先は、もう向こうに無い
+      addSyncLog("⚠ 向こうの通し番号が、この端末の覚えより前に戻っています。写しを捨てて全件を読み直します");
+      resetSyncStore();
+      pullAgainRef.current = reason;
+      return;
+    }
+    // 別の読み直しが先に当たった・読んでいる間に保存が済んだ。古い返事は当てずに読み直す
+    if (isStalePull({ from, cursor: cursorRef.current, saveGenAtStart, saveGen: saveGenRef.current })) {
+      pullAgainRef.current = reason;
+      return;
+    }
+    applyPulled(batch, { mode, initial, reason, baseTray });
+  }
+  // サーバーに差分読みの関数が無いときの道。全件を読んで突き合わせる（段 2 より前の動き）。
+  async function pullLegacy(reason, run, initial) {
+    const limit = pullTimeout();
+    let timer = null;
+    const late = Symbol("late");
+    const remote = await Promise.race([
+      loadFromSupabase(),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(late), limit); }),
+    ]).finally(() => clearTimeout(timer));
+    if (run !== pullRunRef.current) return;
+    lastPullRef.current = Date.now();
+    if (remote === late) {
+      const secs = Math.round(limit / 1000);
+      addSyncLog(initial
+        ? `⚠ Supabase読込が${secs}秒たっても返ってこないので打ち切りました（手元で続けます。あとで読み直します）`
+        : `⚠ 読み直しが${secs}秒たっても返ってこないので打ち切りました（${reason}）`);
+      return;
+    }
+    if (!remote) {
+      addSyncLog(initial ? "⚠ Supabase読込失敗（手元で続けます。つながったら読み直します）" : `⚠ 読み直しできませんでした（${reason}）`);
+      return;
+    }
+    if (initial) addSyncLog(`✅ Supabase読込完了 task:${(remote.tasks || []).length}件 tray:${(remote.inboxItems || []).length}件`);
+    applyRemote(remote, { initial, reason });
+    applyRemoteTray(remote, { initial });
+    if (initial) {
+      applyRemoteMeta(remote);
+      // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
+      supabaseReadyRef.current = true;
+      // 読み込みの途中で繰り返しの予定を触っていたら、上では当てていない。書き込みが済んだ今の一覧を読み直す。
+      if (ruleGenRef.current > 0) scheduleMetaReload();
+    }
+  }
+  // 届いたぶんを手元に当て、カーソルを進める。
+  function applyPulled(batch, { mode, initial, reason, baseTray }) {
+    const taskEntries = batch.entries.filter((e) => e.table === "tasks");
+    const trayEntries = batch.entries.filter((e) => e.table === "tray");
+    if (mode === "full") {
+      const remote = remoteFromRows(
+        taskEntries.filter((e) => !isGone(e)).map((e) => e.row),
+        trayEntries.filter((e) => !isGone(e)).map((e) => e.row),
+        batch.absentColumns,
+      );
+      if (initial) addSyncLog(`✅ Supabase読込完了 task:${remote.tasks.length}件 tray:${remote.inboxItems.length}件`);
+      // 全件読みでも、送信待ちの行には当たらない。当たらなかったぶんを持ち越す
+      // （覚えが無い端末は向こうを丸ごと採るので、持ち越しは無い）。
+      const remembered = initial && !hasSyncedMemoryRef.current ? null : syncedTasksRef.current;
+      const pendingIds = new Set(remembered ? (snapshot().tasks || []).filter((t) => isPending(t, remembered)).map((t) => t.id) : []);
+      taskCarryRef.current = carryAfterFull({ entries: taskEntries, pendingIds, synced: remembered || new Map() });
+      const knownTray = new Set(syncedTrayRef.current.keys());
+      applyRemote(remote, { initial, reason });
+      if (applyRemoteTray(remote, { initial })) trayCarryRef.current = [];
+      else {
+        // TRAY に送信待ちがあって当てなかった。届いた行と「向こうに無かった行」を持ち越す
+        const live = trayEntries.filter((e) => !isGone(e));
+        const liveIds = new Set(live.map((e) => e.id));
+        trayCarryRef.current = [
+          ...[...knownTray].filter((id) => !liveIds.has(id)).map((id) => ({ table: "tray", id, syncId: 0, row: null })),
+          ...live,
+        ];
+      }
+    } else {
+      applyDelta(taskEntries, trayEntries, { initial, reason, count: batch.entries.length, baseTray });
+    }
+    queueBase({
+      reset: mode === "full",
+      entries: batch.entries.map(({ table, id, row }) => ({ table, id, row })),
+      cursor: durableCursor(batch.cursor, [...taskCarryRef.current, ...trayCarryRef.current]),
+    });
+    cursorRef.current = batch.cursor;
+    if (initial) {
+      // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
+      supabaseReadyRef.current = true;
+      // 繰り返しの予定とその色は別の表。起動のときに1回読む（あとは通知が来たとき）
+      reloadMetaNow();
+      scheduleVerify();
+    }
+  }
+  // 続きだけを当てる。受け取り口の通知で1行ずつ当てていたときと同じ決まり：
+  //   送信待ちの行は巻き戻さない（自分の保存の折り返しも、ここで止まる）
+  //   新しい行は、いちばん上ではなく後ろに足す
+  //   置き場が無い項目は向こうが空で来るので、手元を残す（段組みをほどかない）
+  function applyDelta(taskEntries, trayEntries, { initial, reason, count, baseTray }) {
+    // 前に当てられなかったぶんも、あわせて当てる（同じ行は、新しく届いたほうが勝つ）
+    const entries = mergeEntries(taskCarryRef.current, taskEntries);
+    const got = applyTaskEntries({
+      local: snapshot().tasks || [],
+      synced: syncedTasksRef.current,
+      entries,
+      tombstones: getTombstoneSet(TOMBSTONE_TASKS_KEY),
+      toTask: (row) => normalizeTask(rowToTask(row)),
+      mergeRow: (incoming, here) => normalizeTask(mergeKeepingLocal(incoming, here, absentFieldsRef.current, [])),
+    });
+    syncedTasksRef.current = got.synced;
+    taskCarryRef.current = got.skipped;
+    if (entries.length) persistSyncedSoon();
+    // 並びのキーが変わった行は、その位置へ動かす
+    if (got.added.length || got.updated.length || got.removed.length) commitRemoteTasks(arrangeByKeys(got.rows));
+
+    // TRAY は行ごとではなく、まとめて扱う（並びも「揃った姿」に入っているため）。
+    let trayCount = 0;
+    const trayTombstones = getTombstoneSet(TOMBSTONE_TRAY_KEY);
+    if (initial && baseTray) {
+      // 開いた直後。写しに続きを重ねたものが、向こうの今の形。それに揃える。
+      // この端末で足したまま送れていない行（向こうが知らない行）は残し、送信待ちにしておく。
+      const byId = new Map(baseTray.map((row) => [row.id, row]));
+      for (const e of trayEntries) { if (e.row) byId.set(e.id, e.row); else byId.delete(e.id); }
+      const remoteItems = remoteFromRows([], [...byId.values()].filter((row) => row.deleted_at == null)).inboxItems;
+      const mine = snapshot().inboxItems || [];
+      const next = replaceTray({
+        local: mine,
+        remote: remoteItems,
+        tombstones: trayTombstones,
+        known: new Set([...baseTray.map((row) => row.id), ...trayEntries.map((e) => e.id)]),
+      });
+      if (next.changed) commitRemoteTray(next.items);
+      rememberSynced(null, next.items);
+      const remoteIds = new Set(remoteItems.map((item) => item.id));
+      next.items.forEach((item) => { if (!remoteIds.has(item.id)) syncedTrayRef.current.delete(item.id); });
+      trayCarryRef.current = [];
+      trayCount = trayEntries.length;
+    } else {
+      const trayAll = mergeEntries(trayCarryRef.current, trayEntries);
+      if (trayAll.length && trayPending()) {
+        // 書きかけがある。いま当てると巻き戻るので、送り終えてから当てる
+        trayCarryRef.current = trayAll;
+      } else if (trayAll.length) {
+        const tray = applyTrayEntries({ local: snapshot().inboxItems || [], entries: trayAll, tombstones: trayTombstones, toTray: rowToTray });
+        if (tray.changed) commitRemoteTray(tray.items);
+        rememberSynced(null, snapshot().inboxItems || []);
+        trayCarryRef.current = [];
+        trayCount = tray.upserted.length + tray.removedIds.length;
+      }
+    }
+
+    const parts = [];
+    if (got.added.length) parts.push(`追加${got.added.length}`);
+    if (got.updated.length) parts.push(`更新${got.updated.length}`);
+    if (got.removed.length) parts.push(`削除${got.removed.length}`);
+    if (trayCount) parts.push(`TRAY${trayCount}`);
+    const quiet = QUIET_PULLS.has(reason);
+    if (got.kept.length && (parts.length || !quiet)) parts.push(`送信待ち${got.kept.length}は手元を優先`);
+    const label = initial ? "起動時の続き" : `読み直し（${reason}）`;
+    if (initial) addSyncLog(`✅ Supabase読込完了（前回の続き ${count}件）`);
+    if (parts.length) addSyncLog(`🔄 ${label}：${parts.join("・")}`);
+    // 画面に戻った・繋ぎ直したときは、変わりが無くても残す。残さないと
+    // 「読み直して何も無かった」のか「読み直していない」のか、端末の上で見分けられない。
+    else if (!initial && !quiet) addSyncLog(`🔄 ${label}：変わりなし`);
+    if (initial) pruneTombstonesAfterBoot(taskEntries, trayEntries);
+  }
+  // 開いて最初の読み直しで、「消した印」のうち向こうにもう無い行のぶんを片づける。
+  // （全件読みのときは、読んだ一覧と突き合わせて片づけている）
+  async function pruneTombstonesAfterBoot(taskEntries, trayEntries) {
+    const store = syncStoreRef.current;
+    for (const [table, key, entries] of [["tasks", TOMBSTONE_TASKS_KEY, taskEntries], ["tray", TOMBSTONE_TRAY_KEY, trayEntries]]) {
+      // いまある印だけを対象にする（読んでいる間に消した行の印は残す）
+      const candidates = [...getTombstoneSet(key)];
+      if (!candidates.length) continue;
+      try {
+        const live = new Set(digestPairs(await store.all(table)).map(([id]) => id));
+        for (const e of entries) { if (isGone(e)) live.delete(e.id); else live.add(e.id); }
+        dropTombstones(key, candidates.filter((id) => !live.has(id)));
+      } catch { /* 読めなければ、印は残す（次に開いたときにまた試す） */ }
+    }
+  }
+  function reloadMetaNow() {
+    const startedGen = ruleGenRef.current;
+    loadMetaFromSupabase().then((meta) => { if (meta) applyRemoteMeta(meta, startedGen); });
+  }
+  // 合図（受け取り口の通知・自分の保存のあと）。少し待ってまとめ、続きを読む。
+  function nudgePull(reason) {
+    if (deltaOffRef.current) { pullSoonRef.current(reason); return; }
+    clearTimeout(nudgeTimer.current);
+    nudgeTimer.current = setTimeout(() => pullRemoteRef.current(reason, { nudge: true }), nudgeDelay());
+  }
+
+  // 照合。全件を読まないかわりに、ときどき確かめる（開いたとき・1日に1回ほど）。
+  //   1. 写し（置き場）が向こうと同じか … サーバーの「件数と id:番号 のハッシュ」と比べる。
+  //      違えば写しを捨てて全件を読み直す（SQL エディタで直に消した行などは、ここで見つかる）
+  //   2. 手元が写しからずれていないか … 写しを「全件読みの結果」として当て直す（通信しない）
+  const verifyTimer = useRef(null);
+  const lastVerifyRef = useRef(0);
+  const lastVerifyTryRef = useRef(0);
+  // 開いてから照合するまでの間（試験では待ち時間を変えられるようにしてある）
+  const verifyDelay = () => (typeof window !== "undefined" && Number.isFinite(window.__taskspaceVerifyMs) ? window.__taskspaceVerifyMs : 4000);
+  function scheduleVerify(delay = verifyDelay(), attempt = 0) {
+    clearTimeout(verifyTimer.current);
+    verifyTimer.current = setTimeout(() => verifyBaseRef.current(attempt), delay);
+  }
+  async function verifyBase(attempt = 0) {
+    const store = syncStoreRef.current;
+    if (!store?.persistent || deltaOffRef.current || !supabaseReadyRef.current) return;
+    lastVerifyTryRef.current = Date.now();
+    const later = () => { if (attempt < 6) scheduleVerify(5000, attempt + 1); };
+    if (document.visibilityState === "hidden") return;
+    if (pullingRef.current) { later(); return; }
+    const saveGenAtStart = saveGenRef.current;
+    const res = await syncDigest();
+    if (!res?.digest) return; // 通信できない等。次の機会に
+    flushBase();
+    await baseChainRef.current;
+    const head = Number(res.digest.head);
+    // 比べられるのは、写しが向こうの先頭に追いついていて、その間にこの端末が何も送っていないときだけ。
+    // （送ったばかりの行は、まだ写しに無い。それを「向こうに無い」と読み違えない）
+    const settled = () => head === cursorRef.current && !baseQueueRef.current.length && !pullingRef.current && saveGenAtStart === saveGenRef.current;
+    if (!settled()) {
+      if (head > cursorRef.current) nudgePull("照合");
+      later();
+      return;
+    }
+    let same;
+    let taskRows;
+    let trayRows;
+    try {
+      [taskRows, trayRows] = await Promise.all([store.all("tasks"), store.all("tray")]);
+      same = (await matchesDigest(digestPairs(taskRows), res.digest.tasks)) && (await matchesDigest(digestPairs(trayRows), res.digest.tray));
+    } catch { return; }
+    if (!settled()) { later(); return; }
+    lastVerifyRef.current = Date.now();
+    if (!same) {
+      addSyncLog("⚠ 照合：この端末の写しが向こうと違っていました。全件を読み直します");
+      resetSyncStore();
+      pullRemoteRef.current("照合", { nudge: true });
+      return;
+    }
+    const remote = remoteFromRows(taskRows.filter((row) => row.deleted_at == null), trayRows.filter((row) => row.deleted_at == null));
+    const before = snapshot();
+    applyRemote(remote, { initial: false, reason: "照合", quiet: true, keepColumns: true });
+    applyRemoteTray(remote, { initial: false });
+    const fixed = snapshot().tasks !== before.tasks || snapshot().inboxItems !== before.inboxItems;
+    addSyncLog(fixed
+      ? "🔎 照合：手元のずれを直しました"
+      : `🔎 照合：向こうと一致（task ${remote.tasks.length}件・tray ${remote.inboxItems.length}件）`);
+  }
+  const verifyBaseRef = useRef(verifyBase);
+  verifyBaseRef.current = verifyBase;
+  useEffect(() => () => { clearTimeout(nudgeTimer.current); clearTimeout(verifyTimer.current); }, []);
   const pullRemoteRef = useRef(pullRemote);
   pullRemoteRef.current = pullRemote;
   // 間隔が明けしだい読み直す。読み込み中・間隔の内なら、明けるまで待ってから。
@@ -1946,10 +2418,10 @@ function App() {
     return writeRepeatRules(next, () => dbDeleteProjectRule(key));
   }
 
-  // 取りこぼしの回収（設計の段 1）。
-  //   画面に戻ったとき・通信が戻ったとき … すぐ読み直す。口が切れていたら繋ぎ直す
-  //   ときどき … 口が生きていれば10分に1回、切れていれば1分に1回
-  // 受け取り口（Realtime）は切れている間の変更を運ばないので、
+  // 取りこぼしの回収。
+  //   画面に戻ったとき・通信が戻ったとき … すぐ続きを読む。口が切れていたら繋ぎ直す
+  //   ときどき … 1分に1回（続きが無ければ、空の返事が返るだけ）
+  // 受け取り口（Realtime）は切れている間の変更を運ばないし、繋がっていても届く保証は無い。
   // これが無いとスリープ明けに開き直すまで入ってこない。
   useEffect(() => {
     const revive = (reason) => {
@@ -1957,14 +2429,18 @@ function App() {
       // 切れたと分かっているときだけ作り直す。繋ぎかけ（connecting）のうちに
       // 作り直すと、つながる前に捨ててしまう。ふつうの切断は supabase-js が自分で繋ぎ直す。
       if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(realtimeStatusRef.current)) setRealtimeEpoch((n) => n + 1);
-      pullRemoteRef.current(reason);
+      pullRemoteRef.current(reason, { resume: true });
     };
     const onVisible = () => revive("画面に戻った");
     const onOnline = () => revive("通信が戻った");
     const timer = setInterval(() => {
       const healthy = realtimeStatusRef.current === "SUBSCRIBED" && supabaseReadyRef.current;
-      const every = healthy ? 10 * 60_000 : 60_000;
+      // 全件読みで動いているとき（差分読みの関数が無い）だけ、口が生きていれば10分に1回に抑える
+      const every = deltaOffRef.current && healthy ? 10 * 60_000 : 60_000;
       if (Date.now() - lastPullRef.current >= every) revive("定期");
+      // 照合は1日に1回ほど。うまくいかなかったときも、10分はあける
+      const day = 24 * 60 * 60_000;
+      if (Date.now() - lastVerifyRef.current > day && Date.now() - lastVerifyTryRef.current > 10 * 60_000) verifyBaseRef.current(0);
     }, 30_000);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);
@@ -1980,70 +2456,11 @@ function App() {
     const gen = ++realtimeGenRef.current;
     const live = () => gen === realtimeGenRef.current;
     const unsubscribe = subscribeRealtime({
-      // 変更のあった「その行だけ」を画面に反映（全件読み直しせずチラつきを防ぐ）
-      onTaskChange: (payload) => {
-        if (!live() || !supabaseReadyRef.current) return;
-        if (payload?.eventType === 'DELETE') {
-          const id = payload.old?.id;
-          if (!id) return;
-          addSyncLog('📡 Realtime: タスク削除受信');
-          const got = removeRemoteRow({ local: snapshot().tasks, id, synced: syncedTasksRef.current });
-          syncedTasksRef.current = got.synced;
-          commitRemoteTasks(got.rows);
-          persistSyncedSoon();
-          return;
-        }
-        const row = payload?.new;
-        if (!row) return;
-        const fromRemote = normalizeTask(rowToTask(row));
-        // 届いた行は、読み直しと同じ規則で当てる。
-        //   送信待ちの行は巻き戻さない（自分の保存の折り返しも、ここで止まる）
-        //   新しい行は、いちばん上ではなく後ろに足す
-        //   置き場が無い項目は向こうが空で来るので、手元を残す（段組みをほどかない）
-        // 更新の関数の中で覚え（ref）を書き換えると、React がその関数を2回呼んだとき
-        // （開発時の StrictMode や、描画のやり直し）に2回目が「送信待ち」と誤って
-        // 判断し、届いた変更を捨ててしまう。手元の書き込みと同じく、外で計算して当てる。
-        const got = mergeRemoteRows({
-          local: snapshot().tasks,
-          remote: [fromRemote],
-          synced: syncedTasksRef.current,
-          tombstones: getTombstoneSet(TOMBSTONE_TASKS_KEY),
-          mergeRow: (incoming, here) => normalizeTask(mergeKeepingLocal(incoming, here, absentFieldsRef.current, [])),
-        });
-        syncedTasksRef.current = got.synced;
-        persistSyncedSoon();
-        // 並びのキーが変わった行は、その位置へ動かす
-        if (got.added.length || got.updated.length) commitRemoteTasks(arrangeByKeys(got.rows));
-        addSyncLog(got.kept.length ? '📡 Realtime: タスク更新受信（手元が送信待ちのため、手元を優先）' : '📡 Realtime: タスク更新受信');
-      },
-      onTrayChange: (payload) => {
-        if (!live() || !supabaseReadyRef.current) return;
-        if (payload?.eventType === 'DELETE') {
-          const id = payload.old?.id;
-          if (!id) return;
-          addSyncLog('📡 Realtime: TRAY削除受信');
-          setInboxItems((prev) => prev.filter((i) => i.id !== id));
-          syncedTrayRef.current.delete(id);
-          return;
-        }
-        const row = payload?.new;
-        if (!row) return;
-        if (getTombstoneSet(TOMBSTONE_TRAY_KEY).has(row.id)) return;
-        const incoming = rowToTray(row);
-        addSyncLog('📡 Realtime: TRAY更新受信');
-        setInboxItems((prev) => {
-          const idx = prev.findIndex((i) => i.id === incoming.id);
-          let next;
-          if (idx === -1) next = [...prev, incoming];
-          else { next = [...prev]; next[idx] = incoming; }
-          // sortOrderがあれば並べ替え
-          return next.slice().sort((a, b) => {
-            const ao = typeof a.sortOrder === "number" ? a.sortOrder : 999999;
-            const bo = typeof b.sortOrder === "number" ? b.sortOrder : 999999;
-            return ao - bo;
-          });
-        });
-      },
+      // タスクと TRAY の通知は、合図にだけ使う（「続きを取りに来て」）。届いた行はそのまま当てない。
+      // 通知は届く保証が無く、切れていた間のぶんは来ない。行を直に当てると、カーソルの外で
+      // 手元が進んで、どこまで受け取ったかが分からなくなる。当てるのは差分読みだけにする。
+      onTaskChange: () => { if (live() && supabaseReadyRef.current) nudgePull("通知"); },
+      onTrayChange: () => { if (live() && supabaseReadyRef.current) nudgePull("通知"); },
       // 繰り返しの予定とその色は、行ごとに通知が来る。1行ごとに読み直すと、
       // まとめて書き換わったときに読み直しが行の数だけ走る（端末の数だけ掛け算）。
       // 少し待ってまとめ、この3つだけを1回読む。
@@ -2156,6 +2573,14 @@ function App() {
     if (!current || nextTasks === current.tasks) return;
     stateRef.current = { ...current, tasks: nextTasks };
     setTasks(nextTasks);
+  }
+
+  // TRAY も同じ。続けて届いたぶんが、前のぶんを元にできるよう、最新の写しも進める。
+  function commitRemoteTray(nextItems) {
+    const current = stateRef.current;
+    if (!current || nextItems === current.inboxItems) return;
+    stateRef.current = { ...current, inboxItems: nextItems };
+    setInboxItems(nextItems);
   }
 
   function commitTasks(updater) {
