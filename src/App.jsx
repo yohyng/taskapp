@@ -6378,9 +6378,10 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
   const children = childrenOf?.(task.id) || [];
   // トグルは閉じている間、子を隠す
   const isCollapsed = task.blockType === "toggle" && collapsedSet?.has(task.id);
+  const isTaskRow = !task.blockType || task.blockType === "task";
   return (
-    // 字下げの幅。⠿ の余白（26px）とは別に付くので、24px だと寄りすぎる。
-    <div style={depth > 0 ? { marginLeft: depth * 16 } : undefined}>
+    // 字下げの幅は 7days の行と同じ 12px。⠿ の余白も 7days と同じ細い幅にしてある。
+    <div style={depth > 0 ? { marginLeft: depth * 12 } : undefined}>
       <TaskBlock
         task={task}
         listNumber={listNumber}
@@ -6393,6 +6394,11 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
         removeTask={removeTask}
         setSelectedTaskId={setSelectedTaskId}
         notionMode
+        // 余白・字の太さ・行の間隔は 7days の行にそろえる。並べて見たときに
+        // 字の始まりがずれないように、⠿ の列も 7days と同じ細い幅にする。
+        // 細い列には + が入らないので、+ は行の右端に出す（箱の見出しは右上に操作があるので出さない）。
+        compactGutter
+        endPlus={task.blockType !== "column"}
         collapsed={isCollapsed}
         bodySlot={
           task.blockType === "toc" ? () => <TableOfContents blocks={siblings} />
@@ -6418,7 +6424,7 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
           keepEditing?.();
         }}
         rowClassName={(b) => classNames(
-          "rounded px-1 py-[3px] transition hover:bg-white/[0.035]",
+          "rounded px-1.5 py-1 transition hover:bg-white/[0.035]",
           b.focusRingClass,
           b.isSelected && "bg-accent-500/[0.12] ring-1 ring-inset ring-accent-400/40",
           b.isDragging && "opacity-30",
@@ -6427,14 +6433,19 @@ function PageBlock({ task, depth, childrenOf, listNumber, upsertTask, removeTask
           b.dropHint === "left" && "[box-shadow:inset_3px_0_0_rgb(96,165,250)]",
           b.dropHint === "right" && "[box-shadow:inset_-3px_0_0_rgb(96,165,250)]",
           // 中に入る合図は、字下げの位置に縦線を出す
-          b.dropHint === "inside" && "[box-shadow:inset_16px_0_0_-13px_var(--ts-accent)] bg-accent-400/[0.07]",
+          b.dropHint === "inside" && "[box-shadow:inset_12px_0_0_-9px_var(--ts-accent)] bg-accent-400/[0.07]",
         )}
         // 字の大きさと行間は 7days の行にそろえる。大きさは「字の大きさ」設定の .ts-block-text が決める。
         // text-[12.5px] は設定側で !important が付き、見出しの類が持つ大きさまで潰すので使わない
         // （length: と書くと同じ 12.5px でも別の名前になり、潰されない）。
-        textareaClassName={() => "ts-block-text w-full resize-none overflow-hidden bg-transparent text-[length:12.5px] leading-[1.35] ts-text outline-none"}
+        textareaClassName={() => classNames(
+          "ts-block-text w-full resize-none overflow-hidden bg-transparent text-[length:12.5px] leading-[1.35] ts-text outline-none",
+          isTaskRow && "font-medium",
+        )}
         titleClassName={(b) => classNames(
           "ts-block-text min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[length:12.5px] leading-[1.35] ts-text",
+          // 7days の行と同じ太さ。テキストや見出しの類は本文の太さのまま。
+          isTaskRow && "font-medium",
           "cursor-text",
           task.status === "完了" && "line-through opacity-40",
         )}
@@ -6797,7 +6808,8 @@ function BlockArea({
                         window.addEventListener("pointerup", stop);
                       } : undefined}
                       className={classNames(
-                        "min-w-0",
+                        // 行どうしのあいだは 7days と同じ 4px
+                        "flex min-w-0 flex-col gap-1",
                         box.head && "relative rounded-lg border border-white/10 bg-white/[0.02] [&>*:first-child]:rounded-t-lg [&>*:first-child]:border-b [&>*:first-child]:border-white/10 [&>*:first-child]:bg-white/[0.03] [&>*:first-child]:px-2 [&>*:first-child]:py-1.5 [&>*:first-child]:cursor-grab",
                       )}
                     >
@@ -7285,6 +7297,8 @@ function TaskBlock({
   setSelectedTaskId,
   onEmptyBlur,
   compactGutter = false,
+  // 細い ⠿ の列には + が入らないので、行の右端に「下にブロックを追加」を出す
+  endPlus = false,
   listNumber,
   collapsed = false,
   onToggleCollapse,
@@ -7508,6 +7522,15 @@ function TaskBlock({
           {meta?.(b)}
         </div>
         {trailing?.(b)}
+        {endPlus && !b.editing && (
+          <button
+            onClick={(e) => { e.stopPropagation(); b.addBelow(); }}
+            title="下にブロックを追加"
+            className="mt-0.5 shrink-0 rounded p-px text-neutral-400 opacity-0 transition hover:bg-white/10 hover:text-neutral-100 focus:opacity-60 group-hover/block:opacity-60"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        )}
       </div>
     </div>
   );
