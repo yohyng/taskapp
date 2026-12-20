@@ -156,6 +156,26 @@ function rowToCategory(r) {
   return { key: r.key, label: r.label, tone: r.tone }
 }
 
+// 繰り返しの予定を1件、置き場の行にする。キーは「色のキー::名前」。
+function projectRuleToRow(key, rule) {
+  const [category, ...rest] = String(key).split('::')
+  return {
+    id: key,
+    category,
+    project: rest.join('::'),
+    recurrence: rule.recurrence ?? 'none',
+    recurrence_day: rule.recurrenceDay ?? null,
+    recurrence_date: rule.recurrenceDate ?? null,
+    recurrence_week: rule.recurrenceWeek ?? null,
+    recurrence_start: rule.recurrenceStart ?? '',
+    recurrence_end: rule.recurrenceEnd ?? '',
+    recurrence_time: rule.recurrenceTime ?? '',
+    description: rule.description ?? '',
+    color: rule.color ?? '',
+    emoji: rule.emoji ?? '',
+  }
+}
+
 function rowsToProjectRules(rows) {
   const rules = {}
   for (const r of rows) {
@@ -253,7 +273,7 @@ export async function selectAllRows(table, orderBy = ['id'], client = supabase) 
 }
 
 // 「繰り返しの予定」と、その色（以前の分類）だけを読む。Realtime でこの2つが変わったときに使う。
-// この画面から書き換える所は無い（読むだけ）。
+// 色は読むだけ。繰り返しの予定は ⚙ の編集画面から、下の upsertProjectRule / deleteProjectRule で1件ずつ書く。
 export async function loadMetaFromSupabase() {
   if (!isSupabaseEnabled) return null
   try {
@@ -373,6 +393,30 @@ export async function deleteTask(id) {
 export async function deleteTrayItem(id) {
   if (!isSupabaseEnabled) return
   await supabase.from('tray_items').delete().eq('id', id)
+}
+
+// 繰り返しの予定は、編集画面で足す・直す・消すたびに、その1件だけを送る。
+// どちらも、だめだったときはエラーを返す（呼び出し側が手元を元に戻す）。
+export async function upsertProjectRule(key, rule) {
+  if (!isSupabaseEnabled) return null
+  try {
+    const { error } = await supabase.from('project_rules').upsert([projectRuleToRow(key, rule)], { onConflict: 'id' })
+    if (error) console.error('[db] upsertProjectRule error', error)
+    return error ?? null
+  } catch (err) {
+    return err
+  }
+}
+
+export async function deleteProjectRule(key) {
+  if (!isSupabaseEnabled) return null
+  try {
+    const { error } = await supabase.from('project_rules').delete().eq('id', key)
+    if (error) console.error('[db] deleteProjectRule error', error)
+    return error ?? null
+  } catch (err) {
+    return err
+  }
 }
 
 // --- App settings (key/value) ---

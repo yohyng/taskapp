@@ -49,7 +49,15 @@ export function isThisWeekUnscheduled(task) {
   return !!task.thisWeek && !task.today;
 }
 
-// 指定日付(date)に「繰り返しの予定」の決まりがマッチするか（全ルール対応）
+// 日付のキー（YYYY-MM-DD）を通し日数にする。時刻や時差に引きずられないよう、キーだけで数える。
+function dayNumber(key) {
+  const [y, m, d] = String(key).split("-").map(Number);
+  return Math.round(Date.UTC(y, (m || 1) - 1, d || 1) / 86400000);
+}
+
+// 指定日付(date)に「繰り返しの予定」の決まりがマッチするか（全ルール対応）。
+// 7days もカレンダーも、これ1つで決める（以前はカレンダーだけ別の判定を持っていて、
+// 「最終◯曜日」や隔週で、2つの画面の出方が食い違っていた）。
 export function ruleMatchesWeekday(rule, date, dateKey) {
   if (!rule || !rule.recurrence || rule.recurrence === "none") return false;
   if (rule.recurrenceStart && dateKey < rule.recurrenceStart) return false;
@@ -60,7 +68,7 @@ export function ruleMatchesWeekday(rule, date, dateKey) {
   if (rule.recurrence === "weekly") return Number(rule.recurrenceDay ?? 1) === dow;
   if (rule.recurrence === "biweekly") {
     const start = rule.recurrenceStart || dateKey;
-    const diff = Math.round((date - new Date(start)) / 86400000);
+    const diff = dayNumber(dateKey) - dayNumber(start);
     return Number(rule.recurrenceDay ?? 1) === dow && diff >= 0 && Math.floor(diff / 7) % 2 === 0;
   }
   if (rule.recurrence === "monthlyDate") {
@@ -82,6 +90,11 @@ export function ruleMatchesWeekday(rule, date, dateKey) {
     const target = Number(rule.recurrenceDay ?? 1);
     const nth = Number(rule.recurrenceWeek ?? 1);
     if (dow !== target) return false;
+    // 最終◯曜日：その月に、次の同じ曜日がもう無い
+    if (nth === -1) {
+      const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+      return date.getDate() + 7 > lastDay;
+    }
     const firstOfMonth = new Date(date.getFullYear(), date.getMonth(), 1);
     const firstTarget = (target - firstOfMonth.getDay() + 7) % 7;
     const nthDate = firstTarget + (nth - 1) * 7 + 1;

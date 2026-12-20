@@ -37,8 +37,10 @@ import { followUpdates, reloadToLatest, watchForUpdates } from "./lib/app-update
 import { onFetchTimeout } from "./lib/fetch-timeout";
 import { usageCounts, formatUsage } from "./lib/usage-report";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
-import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
+import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, upsertProjectRule as dbUpsertProjectRule, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
+import { repeatInfoFromKey } from "./lib/repeat-rules";
+import RepeatRulesEditor from "./RepeatRulesEditor";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -636,65 +638,6 @@ function normalizeBlockText(text) {
     .map((line) => line.replace(/[^\S\n]+/g, " ").trim())
     .join("\n")
     .replace(/^\n+|\n+$/g, "");
-}
-
-function getNthWeekdayDate(year, month, weekday, nth) {
-  if (nth === -1) {
-    const last = new Date(year, month + 1, 0);
-    const diff = (last.getDay() - weekday + 7) % 7;
-    return last.getDate() - diff;
-  }
-  const first = new Date(year, month, 1);
-  const offset = (weekday - first.getDay() + 7) % 7;
-  return 1 + offset + (nth - 1) * 7;
-}
-
-function dayDiff(aKey, bKey) {
-  const a = new Date(`${aKey}T00:00:00`);
-  const b = new Date(`${bKey}T00:00:00`);
-  return Math.floor((b - a) / 86400000);
-}
-
-function matchesProjectRule(rule, date) {
-  if (!rule || !rule.recurrence || rule.recurrence === "none") return false;
-  const key = toDateKey(date);
-  if (rule.recurrenceStart && key < rule.recurrenceStart) return false;
-  if (rule.recurrenceEnd && key > rule.recurrenceEnd) return false;
-
-  const day = date.getDay();
-  if (rule.recurrence === "daily") return true;
-  if (rule.recurrence === "weekdays") return day >= 1 && day <= 5;
-  if (rule.recurrence === "weekly") return Number(rule.recurrenceDay ?? 1) === day;
-  if (rule.recurrence === "biweekly") {
-    const start = rule.recurrenceStart || toDateKey(new Date());
-    return Number(rule.recurrenceDay ?? 1) === day && dayDiff(start, key) >= 0 && Math.floor(dayDiff(start, key) / 7) % 2 === 0;
-  }
-  if (rule.recurrence === "monthlyDate") {
-    const d = date.getDate();
-    const from = Number(rule.recurrenceDate ?? 1);
-    if (rule.recurrenceDateTo != null) {
-      const to = Number(rule.recurrenceDateTo);
-      return from <= to ? d >= from && d <= to : d >= from || d <= to;
-    }
-    return d === from;
-  }
-  if (rule.recurrence === "monthlyDateRange") {
-    const d = date.getDate();
-    const from = Number(rule.recurrenceDateFrom ?? 1);
-    const to = Number(rule.recurrenceDateTo ?? 1);
-    return from <= to ? d >= from && d <= to : d >= from || d <= to;
-  }
-  if (rule.recurrence === "monthlyNthWeekday") {
-    const targetDate = getNthWeekdayDate(date.getFullYear(), date.getMonth(), Number(rule.recurrenceDay ?? 1), Number(rule.recurrenceWeek ?? 1));
-    return date.getDate() === targetDate;
-  }
-  return false;
-}
-
-// 繰り返しの予定のキーは「色のキー::名前」（もとは 分類::プロジェクト）。
-function repeatInfoFromKey(key) {
-  const [colorKey, ...rest] = String(key).split("::");
-  return { colorKey, name: rest.join("::") };
 }
 
 const FONT_OPTIONS = [
@@ -1865,6 +1808,8 @@ function App() {
         applyRemoteMeta(remote);
         // 読めてから送り始める。読めないまま送ると、古い写しで向こうを上書きする。
         supabaseReadyRef.current = true;
+        // 読み込みの途中で繰り返しの予定を触っていたら、上では当てていない。書き込みが済んだ今の一覧を読み直す。
+        if (ruleGenRef.current > 0) scheduleMetaReload();
       }
     } finally {
       pullingRef.current = false;
@@ -1940,16 +1885,65 @@ function App() {
   function scheduleMetaReload() {
     clearTimeout(metaReloadTimer.current);
     metaReloadTimer.current = setTimeout(() => {
+      const startedGen = ruleGenRef.current;
       loadMetaFromSupabase().then((meta) => {
         if (!meta) return;
-        applyRemoteMeta(meta);
+        applyRemoteMeta(meta, startedGen);
       });
     }, 1500);
   }
-  // 向こうの「繰り返しの予定」と、その色を当てる。こちらからは書かないので、当てるだけでよい。
-  function applyRemoteMeta(meta) {
+  // 向こうの「繰り返しの予定」と、その色を当てる。予定は向こうが正（編集画面は1件ずつ直に送る）。
+  // 全部消したあとも揃うよう、空でもそのまま当てる。
+  // ただし、読み始めたあとにこの端末で足したり消したりしていたら当てない（startedGen は読み始めの時点の番号）。
+  // 古い一覧で、足したばかりの予定が消えて見えるのを防ぐ。書き込みが終われば、そこで読み直す。
+  function applyRemoteMeta(meta, startedGen = 0) {
     if (meta.categories?.length) setCategories(meta.categories);
-    if (Object.keys(meta.projectRules || {}).length) setProjectRules(meta.projectRules);
+    if (!meta.projectRules || typeof meta.projectRules !== "object") return;
+    if (ruleWritesRef.current > 0 || ruleGenRef.current !== startedGen) return;
+    commitRules(meta.projectRules);
+  }
+
+  // 繰り返しの予定を差し替える。直後の書き込みが古い一覧を元にしないよう、最新の写し（stateRef）も同時に進める。
+  // 取り消しの履歴には積まない（向こうへ直に送るので、手元だけ戻すと食い違う）。
+  const ruleWritesRef = useRef(0); // いま飛んでいる書き込みの数
+  const ruleGenRef = useRef(0);    // この端末で書き込みを始めるたびに進む番号
+  function commitRules(next) {
+    if (stateRef.current) stateRef.current = { ...stateRef.current, projectRules: next };
+    setProjectRules(next);
+  }
+  // 足す・直す・消す。先に画面へ出し、送れなかったら元に戻して知らせる。
+  async function writeRepeatRules(next, send) {
+    const before = stateRef.current?.projectRules || {};
+    commitRules(next);
+    ruleWritesRef.current += 1;
+    ruleGenRef.current += 1;
+    let error;
+    try { error = await send(); } catch (err) { error = err; }
+    ruleWritesRef.current -= 1;
+    if (error) {
+      commitRules(before);
+      addSyncLog(`❌ 繰り返しの予定を保存できませんでした: ${error.message || String(error)}`);
+      setToast("繰り返しの予定を保存できませんでした（通信を確かめて、もう一度）");
+    }
+    // うまくいっても、いかなくても、向こうの一覧に合わせ直す（半分だけ届いた場合もここで揃う）
+    if (supabaseReadyRef.current) scheduleMetaReload();
+    return !error;
+  }
+  function saveRepeatRule(originalKey, key, rule) {
+    const next = { ...(stateRef.current?.projectRules || {}) };
+    const renamed = !!originalKey && originalKey !== key;
+    if (renamed) delete next[originalKey];
+    next[key] = rule;
+    return writeRepeatRules(next, async () => {
+      // 名前や色を変えるとキーが変わる。新しいほうを先に置き、置けてから古いほうを消す。
+      const error = await dbUpsertProjectRule(key, rule);
+      return error || (renamed ? dbDeleteProjectRule(originalKey) : null);
+    });
+  }
+  function removeRepeatRule(key) {
+    const next = { ...(stateRef.current?.projectRules || {}) };
+    delete next[key];
+    return writeRepeatRules(next, () => dbDeleteProjectRule(key));
   }
 
   // 取りこぼしの回収（設計の段 1）。
@@ -4302,6 +4296,18 @@ function App() {
                       NOMLAB / NOMURA / DESIGNART / PRIVATE を中身ごと足します。いまある
                       ブロックは消しません。取り消しもできます。
                     </div>
+                  </div>
+
+                  <div className="mb-3 border-t border-white/10 pt-3">
+                    <div className="mb-1.5 text-[11px] text-neutral-500">繰り返しの予定</div>
+                    <RepeatRulesEditor
+                      rules={projectRules}
+                      colors={categories}
+                      toneFor={repeatTone}
+                      todayKey={todayKey}
+                      onSave={saveRepeatRule}
+                      onDelete={removeRepeatRule}
+                    />
                   </div>
 
                   <div className="mb-3 border-t border-white/10 pt-3">
@@ -8962,7 +8968,7 @@ function CalendarView({ month, setMonth, tasks, projectRules, repeatTone, setSel
         }
       });
       Object.entries(projectRules || {}).forEach(([ruleKey, rule]) => {
-        if (!matchesProjectRule(rule, date)) return;
+        if (!ruleMatchesWeekday(rule, date, key)) return;
         const { colorKey, name } = repeatInfoFromKey(ruleKey);
         map[key].push({ type: "repeat", id: `repeat-${ruleKey}-${key}`, colorKey, title: name || colorKey });
       });

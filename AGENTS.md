@@ -51,7 +51,7 @@ npm test -- -g "範囲選択"
 |---|---|---|
 | localStorage | タスク一式 `notion-like-taskdb-prototype-v4`、設定 `taskspace-*` | 5MB で頭打ち。iPad では溢れる |
 | IndexedDB (`taskspace` / `big`) | 大きいアウトライン、消した印、確かめた覚え | `src/lib/localstore.js` |
-| Supabase | `tasks` / `tray_items` / `outline_nodes`（書く）、`project_rules` / `categories`（読むだけ。繰り返しの予定と、その色） | 無くても動く（手元だけで完結する） |
+| Supabase | `tasks` / `tray_items` / `outline_nodes`（書く）、`project_rules`（繰り返しの予定。⚙ の編集画面から1件ずつ書く）、`categories`（読むだけ。繰り返しの予定の色） | 無くても動く（手元だけで完結する） |
 | Google ドライブ | 画像 `images/<年>/<月>/`、控え `backups/` | `src/lib/drive.js` と GAS |
 
 Supabase の列をあとから足したときは、**古い置き場でも動くこと**。

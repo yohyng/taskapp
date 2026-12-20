@@ -122,6 +122,53 @@ describe("ruleMatchesWeekday", () => {
   });
 });
 
+describe("繰り返しの予定の判定（隔週・毎月）", () => {
+  const on = (rule, y, m, d) => {
+    const date = new Date(y, m - 1, d);
+    const key = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    return ruleMatchesWeekday(rule, date, key);
+  };
+
+  it("隔週は、始まりの週から1週おき", () => {
+    const rule = { recurrence: "biweekly", recurrenceDay: 2, recurrenceStart: "2026-06-16" }; // 火
+    expect(on(rule, 2026, 6, 16)).toBe(true);
+    expect(on(rule, 2026, 6, 23)).toBe(false);
+    expect(on(rule, 2026, 6, 30)).toBe(true);
+    expect(on(rule, 2026, 6, 9)).toBe(false); // 始まりより前
+    expect(on(rule, 2026, 6, 17)).toBe(false); // 曜日が違う
+  });
+
+  it("隔週は、夏時間の切り替わりをまたいでもずれない（日付だけで数える）", () => {
+    const rule = { recurrence: "biweekly", recurrenceDay: 0, recurrenceStart: "2026-03-01" }; // 日
+    expect(on(rule, 2026, 3, 15)).toBe(true);
+    expect(on(rule, 2026, 3, 29)).toBe(true);
+    expect(on(rule, 2026, 4, 5)).toBe(false);
+  });
+
+  it("毎月 第n曜日", () => {
+    const rule = { recurrence: "monthlyNthWeekday", recurrenceDay: 4, recurrenceWeek: 2 }; // 第2木曜
+    expect(on(rule, 2026, 6, 11)).toBe(true);
+    expect(on(rule, 2026, 6, 4)).toBe(false);
+    expect(on(rule, 2026, 6, 18)).toBe(false);
+  });
+
+  it("毎月 最終◯曜日（4回の月も5回の月も）", () => {
+    const rule = { recurrence: "monthlyNthWeekday", recurrenceDay: 5, recurrenceWeek: -1 }; // 最終金曜
+    expect(on(rule, 2026, 6, 26)).toBe(true);  // 6月の金曜は 5,12,19,26
+    expect(on(rule, 2026, 6, 19)).toBe(false);
+    expect(on(rule, 2026, 7, 31)).toBe(true);  // 7月の金曜は 3,10,17,24,31
+    expect(on(rule, 2026, 7, 24)).toBe(false);
+  });
+
+  it("毎月 n日、期間の外は出ない", () => {
+    const rule = { recurrence: "monthlyDate", recurrenceDate: 25, recurrenceStart: "2026-06-01", recurrenceEnd: "2026-08-31" };
+    expect(on(rule, 2026, 6, 25)).toBe(true);
+    expect(on(rule, 2026, 5, 25)).toBe(false);
+    expect(on(rule, 2026, 9, 25)).toBe(false);
+    expect(on(rule, 2026, 6, 24)).toBe(false);
+  });
+});
+
 describe("rootTasksForDay", () => {
   const tasks = [
     { id: "a", parentId: null, category: "NOMLAB", project: "P", scheduledDate: TODAY },
