@@ -133,33 +133,25 @@ describe("rootTasksForDay", () => {
   ];
 
   it("includes scheduled-today roots and legacy-today roots on today, excludes children/archived", () => {
-    const got = rootTasksForDay({ tasks, projectRules: {}, dateKey: TODAY, date: new Date(2026, 5, 16), todayKey: TODAY });
+    const got = rootTasksForDay({ tasks, dateKey: TODAY, todayKey: TODAY });
     const ids = got.map((t) => t.id).sort();
     expect(ids).toEqual(["a", "d"]);
   });
 
   it("includes only that day's scheduled tasks on a non-today day", () => {
-    const got = rootTasksForDay({ tasks, projectRules: {}, dateKey: "2026-06-18", date: new Date(2026, 5, 18), todayKey: TODAY });
+    const got = rootTasksForDay({ tasks, dateKey: "2026-06-18", todayKey: TODAY });
     expect(got.map((t) => t.id)).toEqual(["b"]);
   });
 
-  it("adds recurring project ghosts for unscheduled project roots on matching weekday", () => {
-    const projectRules = { "NOMLAB::P": { recurrence: "weekly", recurrenceDay: 2 } }; // Tuesday
-    // e2: project P root with NO scheduledDate -> should ghost onto Tuesday
-    const withGhost = [...tasks, { id: "g", parentId: null, category: "NOMLAB", project: "P" }];
-    const got = rootTasksForDay({ tasks: withGhost, projectRules, dateKey: TODAY, date: new Date(2026, 5, 16), todayKey: TODAY });
-    const ids = got.map((t) => t.id).sort();
-    // a (scheduled today), d (legacy today), g (ghost). b is EXCLUDED from ghost (it has scheduledDate=Thu)
-    expect(ids).toEqual(["a", "d", "g"]);
-  });
-
-  it("does NOT ghost a task that has been explicitly placed on another day (no duplication)", () => {
-    const projectRules = { "NOMLAB::P": { recurrence: "weekly", recurrenceDay: 2 } }; // Tuesday
-    // b is in project P and scheduled for Thursday; it must appear ONLY on Thursday, never as a Tuesday ghost
-    const tue = rootTasksForDay({ tasks, projectRules, dateKey: TODAY, date: new Date(2026, 5, 16), todayKey: TODAY });
-    const thu = rootTasksForDay({ tasks, projectRules, dateKey: "2026-06-18", date: new Date(2026, 5, 18), todayKey: TODAY });
-    expect(tue.map((t) => t.id)).not.toContain("b");
-    expect(thu.map((t) => t.id)).toContain("b");
+  it("繰り返しの決まりがあっても、日付の無いタスクを引っぱってこない（プロジェクトはやめた）", () => {
+    // 以前は、決まりのあるプロジェクトのタスクが、当たる曜日に影として出ていた
+    const loose = [...tasks, { id: "g", parentId: null, category: "NOMLAB", project: "P" }];
+    const got = rootTasksForDay({
+      tasks: loose, projectRules: { "NOMLAB::P": { recurrence: "weekly", recurrenceDay: 2 } },
+      dateKey: TODAY, todayKey: TODAY,
+    });
+    expect(got.map((t) => t.id).sort()).toEqual(["a", "d"]);
+    expect(got.some((t) => t.__ghost)).toBe(false);
   });
 
   it("PJ の箱の中の子で日付を付けたものは、箱に置いたままその日にも出る", () => {
@@ -174,9 +166,9 @@ describe("rootTasksForDay", () => {
       { id: "day", parentId: null, scheduledDate: "" },
       { id: "daykid", parentId: "day", scheduledDate: TODAY },
     ];
-    const got = rootTasksForDay({ tasks: rows, projectRules: {}, dateKey: TODAY, date: new Date(2026, 5, 16), todayKey: TODAY });
+    const got = rootTasksForDay({ tasks: rows, dateKey: TODAY, todayKey: TODAY });
     expect(got.map((t) => t.id).sort()).toEqual(["box2", "kid"]);
-    const thu = rootTasksForDay({ tasks: rows, projectRules: {}, dateKey: "2026-06-18", date: new Date(2026, 5, 18), todayKey: TODAY });
+    const thu = rootTasksForDay({ tasks: rows, dateKey: "2026-06-18", todayKey: TODAY });
     expect(thu.map((t) => t.id)).toEqual(["kid2"]);
   });
 });
@@ -190,12 +182,12 @@ describe("core workflow: place a project task on a specific day", () => {
   const task = { id: "x", parentId: null, category: "NOMLAB", project: "P", scheduledDate: WED };
 
   it("appears in Wednesday's 7Days column", () => {
-    const got = rootTasksForDay({ tasks: [task], projectRules: {}, dateKey: WED, date: new Date(2026, 5, 17), todayKey: TODAY });
+    const got = rootTasksForDay({ tasks: [task], dateKey: WED, todayKey: TODAY });
     expect(got.map((t) => t.id)).toEqual(["x"]);
   });
 
   it("does NOT appear in today's column", () => {
-    const got = rootTasksForDay({ tasks: [task], projectRules: {}, dateKey: TODAY, date: new Date(2026, 5, 16), todayKey: TODAY });
+    const got = rootTasksForDay({ tasks: [task], dateKey: TODAY, todayKey: TODAY });
     expect(got).toHaveLength(0);
     expect(isToday(task, TODAY)).toBe(false);
   });

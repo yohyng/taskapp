@@ -34,7 +34,7 @@ export function saveLocal(data) { localStorage.setItem(STORAGE_KEY, JSON.stringi
 
 export async function loadMetaFromSupabase() {
   state().metaReads = (state().metaReads || 0) + 1;
-  return { categories: [], projectRules: {}, projectOrder: {} };
+  return { categories: [], projectRules: {} };
 }
 
 export async function loadFromSupabase() {
@@ -43,7 +43,7 @@ export async function loadFromSupabase() {
   // 返事が来ないまま（スマホを裏に回している間に通信が切れた）
   if (sessionStorage.getItem('test-read-hang') === '1') return new Promise(() => {});
   const remote = readRemote();
-  return { absentColumns: [], tasks: remote.tasks.map((t) => ({ ...t })), categories: [], projectRules: {}, projectOrder: {}, inboxItems: remote.tray };
+  return { absentColumns: [], tasks: remote.tasks.map((t) => ({ ...t })), categories: [], projectRules: {}, inboxItems: remote.tray };
 }
 
 export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], deletedTrayIds = [] }) {
@@ -87,7 +87,6 @@ export async function upsertTaskRow(t) {
   return null;
 }
 export async function upsertTrayRow() { return null; }
-export async function deleteProjectRule() { return null; }
 export async function loadSettings() { return {}; }
 export async function saveSetting() { return null; }
 
@@ -115,7 +114,7 @@ async function open(page, { local, remote, seed = true } = {}) {
   await page.addInitScript(({ STORAGE_KEY, REMOTE_KEY, local, remote, seed }) => {
     // 再読み込みで初期値を入れ直すと、閉じて開き直す試験にならない
     if (seed && !sessionStorage.getItem("test-task-seeded")) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: local, categories: [], projectRules: {}, projectOrder: {}, inboxItems: [] }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: local, categories: [], projectRules: {}, inboxItems: [] }));
       sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: remote, tray: [] }));
       sessionStorage.setItem("test-task-seeded", "1");
     }
@@ -250,7 +249,7 @@ test.describe("タスクの同期：読み直しが止まらない・見える",
     await page.route(/\/src\/lib\/db\.js(?:\?.*)?$/, (route) =>
       route.fulfill({ contentType: "application/javascript", body: dbModule }));
     await page.addInitScript(({ STORAGE_KEY, REMOTE_KEY, a }) => {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: [a], categories: [], projectRules: {}, projectOrder: {}, inboxItems: [] }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks: [a], categories: [], projectRules: {}, inboxItems: [] }));
       sessionStorage.setItem(REMOTE_KEY, JSON.stringify({ tasks: [{ ...a, title: "向こうの値" }], tray: [] }));
       window.__taskSync = { reads: 0, writes: [], handlers: null, all: [], holdWrites: false, held: [] };
       window.__taskspacePullGapMs = 0;
@@ -273,7 +272,6 @@ test.describe("タスクの同期：置き場に重くしない", () => {
       const h = window.__taskSync.handlers;
       for (let i = 0; i < 30; i += 1) h.onProjectRuleChange({});
       for (let i = 0; i < 10; i += 1) h.onCategoryChange({});
-      h.onProjectOrderChange({});
     });
     await expect.poll(() => page.evaluate(() => window.__taskSync.metaReads || 0), { timeout: 5000 }).toBe(1);
     expect(await page.evaluate(() => window.__taskSync.reads)).toBe(reads);

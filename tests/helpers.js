@@ -39,7 +39,9 @@ export function todayKey(d = new Date()) {
 }
 
 // 最小限で意味のある固定データ。
-// - ALPHA に親子（a-parent > a-child1/2）があるので階層まわりを検証できる
+// - 親子（a-parent > a-child1/2）があるので階層まわりを検証できる
+// - a-* と b-1 には、やめたプロジェクトの所属（WORK / ALPHA・BETA）をわざと残してある。
+//   古いデータに値が残っていても、ふつうのタスクとして動くことを一緒に見る
 // - 今日に3件置いてあるので 7days の操作が日付に依存しない
 export function seedData() {
   const t = todayKey();
@@ -57,7 +59,6 @@ export function seedData() {
     ],
     categories: [{ key: "WORK", label: "WORK", tone: "sky" }],
     projectRules: {},
-    projectOrder: { WORK: ["ALPHA", "BETA"] },
     inboxItems: [{ id: "inbox-1", title: "インボックス行", source: "test", createdAt: t }],
   };
 }

@@ -49,7 +49,7 @@ export function isThisWeekUnscheduled(task) {
   return !!task.thisWeek && !task.today;
 }
 
-// 指定日付(date)にプロジェクト繰り返しルールがマッチするか（全ルール対応）
+// 指定日付(date)に「繰り返しの予定」の決まりがマッチするか（全ルール対応）
 export function ruleMatchesWeekday(rule, date, dateKey) {
   if (!rule || !rule.recurrence || rule.recurrence === "none") return false;
   if (rule.recurrenceStart && dateKey < rule.recurrenceStart) return false;
@@ -91,8 +91,8 @@ export function ruleMatchesWeekday(rule, date, dateKey) {
 }
 
 // 7Days の各日に表示する「ルートタスク」を集める純粋関数。
-// 明示配置(scheduledDate / 今日) + プロジェクト繰り返しゴーストを統合し、重複排除。
-export function rootTasksForDay({ tasks, projectRules, dateKey, date, todayKey }) {
+// 明示配置(scheduledDate / 今日) と、箱の中からその日に出したものを統合し、重複排除。
+export function rootTasksForDay({ tasks, dateKey, todayKey }) {
   const seen = new Set();
   const roots = [];
   function addRoot(t) {
@@ -108,24 +108,7 @@ export function rootTasksForDay({ tasks, projectRules, dateKey, date, todayKey }
     (t.pinnedDate === dateKey && t.scheduledDate !== dateKey)
   )).forEach(addRoot);
 
-  // 2) プロジェクト繰り返しルール由来のゴースト（rootのみ）
-  // 既に特定日へ明示配置済み(scheduledDate あり)のタスクはゴースト表示しない
-  // （配置先の曜日と元の曜日の両方に出て複製されるのを防ぐ）
-  if (projectRules && date) {
-    Object.entries(projectRules).forEach(([ruleKey, rule]) => {
-      if (!ruleMatchesWeekday(rule, date, dateKey)) return;
-      const [cat, ...rest] = ruleKey.split("::");
-      const proj = rest.join("::");
-      tasks
-        .filter((t) => !t.archived && !t.stock && !t.scheduledDate && t.category === cat && t.project === proj && !t.parentId)
-        .forEach((t) => {
-          const ghostTask = { ...t, __ghost: true };
-          addRoot(ghostTask);
-        });
-    });
-  }
-
-  // 3) PJ の箱（本文）の中の子で、その日に出したもの。箱に置いたまま、日にも出す。
+  // 2) PJ の箱（本文）の中の子で、その日に出したもの。箱に置いたまま、日にも出す。
   // 親がもうその日に出ていれば、親の下に出るので重ねて出さない。
   const boxed = tasks.filter((t) => !t.archived && t.parentId && !t.dueDate && t.scheduledDate === dateKey);
   if (boxed.length) {

@@ -13,7 +13,6 @@ const filled = (value) => value !== null && value !== undefined && value !== "" 
 export function usageCounts({
   tasks = [],
   inboxItems = [],
-  categories = [],
   projectRules = {},
   customBlockTypes = [],
   panes = [],
@@ -39,7 +38,6 @@ export function usageCounts({
     blockTypes[type] = (blockTypes[type] || 0) + 1;
   }
   const pages = new Set(live.map((t) => t.pageId).filter((p) => p && p !== BOARD_PAGE_ID));
-  const projects = new Set(live.map((t) => t.project).filter(Boolean));
   const styleKeys = {};
   for (const t of live) {
     if (!t.style || typeof t.style !== "object") continue;
@@ -62,7 +60,6 @@ export function usageCounts({
       "7days（日付つき）": count((t) => filled(t.scheduledDate)),
       "PJ の箱（ボード）": count((t) => rootOf(t)?.pageId === BOARD_PAGE_ID),
       "ページ本文": count((t) => { const p = rootOf(t)?.pageId; return !!p && p !== BOARD_PAGE_ID; }),
-      "プロジェクト所属": count((t) => filled(t.project)),
       "TODAY の印": count((t) => t.today),
       "WEEKLY の印": count((t) => t.thisWeek),
     },
@@ -71,17 +68,14 @@ export function usageCounts({
       "期限（dueDate）": count((t) => filled(t.dueDate)),
       "メモ": count((t) => filled(t.memo)),
       "段組み（rowKey）": count((t) => filled(t.rowKey)),
-      "分類（category）": count((t) => filled(t.category)),
       "並びのキー": count((t) => filled(t.orderKey)),
     },
     blockTypes,
     styleKeys,
     pages: pages.size,
-    projects: projects.size,
     tray: { total: inboxItems.length, sources: traySources },
     settings: {
-      "分類": categories.length,
-      "繰り返しの決まり": Object.keys(projectRules || {}).length,
+      "繰り返しの予定": Object.keys(projectRules || {}).length,
       "自作のブロック種別": customBlockTypes.length,
       "ペイン": panes.map((p) => p.mode).join("+") || "なし",
       "しまっている段": [...hiddenPanels].join(",") || "なし",
@@ -101,7 +95,7 @@ export function formatUsage(counts) {
     for (const [key, value] of entries) lines.push(`  ${key}: ${value}`);
   };
   lines.push(`タスク ${counts.total}件（表示中 ${counts.live}・完了 ${counts.done}・アーカイブ ${counts.archived}）`);
-  lines.push(`プロジェクト ${counts.projects}個・ページ ${counts.pages}枚・TRAY ${counts.tray.total}件`);
+  lines.push(`ページ ${counts.pages}枚・TRAY ${counts.tray.total}件`);
   pairs("置き場", counts.places);
   pairs("欄", counts.fields);
   pairs("ブロック種別", counts.blockTypes, { sort: true });

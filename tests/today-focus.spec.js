@@ -46,7 +46,7 @@ test.describe("today の画面", () => {
     await expect(screen(page).locator("[data-today-left]")).toContainText("1 left");
   });
 
-  test("親子はそのまま、色とプロジェクトも残る", async ({ page, seed }) => {
+  test("親子はそのまま、色も残る", async ({ page, seed }) => {
     const d = todayKey();
     await seed({
       tasks: [
@@ -60,9 +60,9 @@ test.describe("today の画面", () => {
     const parentBox = await row(page, "a").boundingBox();
     const childBox = await row(page, "c").boundingBox();
     expect(childBox.x).toBeGreaterThan(parentBox.x);
-    // 持ち主の色とプロジェクトはそのまま
+    // 持ち主の色はそのまま。古い所属（プロジェクト）は、残っていても出さない
     await expect(row(page, "a").locator('[style*="color"]').first()).toContainText("おや");
-    await expect(row(page, "a")).toContainText("ALPHA");
+    await expect(row(page, "a")).not.toContainText("ALPHA");
   });
 
   test("のこりは、ぶら下がっている子も数える", async ({ page, seed }) => {

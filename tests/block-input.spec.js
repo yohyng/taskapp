@@ -82,7 +82,7 @@ test.describe("ブロック入力", () => {
     await expect.poll(async () => (await storedTasks(page)).length).toBe(before);
   });
 
-  test("新規ブロックは同じプロジェクトに入る", async ({ page }) => {
+  test("新規ブロックは同じ場所（同じ親の下）に入り、やめたプロジェクトの所属は継がない", async ({ page }) => {
     const before = await storedTasks(page);
     await block(page, "a-solo").locator("div.cursor-pointer").first().dblclick();
     await page.keyboard.press("Enter");
@@ -92,7 +92,10 @@ test.describe("ブロック入力", () => {
 
     await expect.poll(async () => (await storedTasks(page)).length).toBe(before.length + 1);
     const created = (await storedTasks(page)).find((t) => t.title === "あたらしい");
-    expect(created).toMatchObject({ category: "WORK", project: "ALPHA" });
+    const source = (await storedTasks(page)).find((t) => t.id === "a-solo");
+    expect(created).toMatchObject({ category: "", project: "", parentId: source.parentId });
+    // もとのタスクの欄は書き換えない
+    expect(source).toMatchObject({ category: "WORK", project: "ALPHA" });
   });
 
   test("カード選択中に文字を打つとその文字で編集が始まる", async ({ page }) => {

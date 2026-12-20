@@ -152,39 +152,8 @@ function parseStyle(raw) {
   try { return JSON.parse(raw) } catch { return null }
 }
 
-function categoryToRow(c, index) {
-  return {
-    id: c.key,
-    key: c.key,
-    label: c.label,
-    tone: c.tone,
-    sort_order: index,
-  }
-}
-
 function rowToCategory(r) {
   return { key: r.key, label: r.label, tone: r.tone }
-}
-
-function projectRulesToRows(rules) {
-  return Object.entries(rules).map(([k, v]) => {
-    const [category, ...rest] = k.split('::')
-    return {
-      id: k,
-      category,
-      project: rest.join('::'),
-      recurrence: v.recurrence ?? 'none',
-      recurrence_day: v.recurrenceDay ?? null,
-      recurrence_date: v.recurrenceDate ?? null,
-      recurrence_week: v.recurrenceWeek ?? null,
-      recurrence_start: v.recurrenceStart ?? '',
-      recurrence_end: v.recurrenceEnd ?? '',
-      recurrence_time: v.recurrenceTime ?? '',
-      description: v.description ?? '',
-      color: v.color ?? '',
-      emoji: v.emoji ?? '',
-    }
-  })
 }
 
 function rowsToProjectRules(rows) {
@@ -283,28 +252,22 @@ export async function selectAllRows(table, orderBy = ['id'], client = supabase) 
   }
 }
 
-// 分類・繰り返し・並び順だけを読む。Realtime でこの3つが変わったときに使う。
-// 以前は変わるたびに全部（930件のタスクごと）読み直していて、分類の行が
-// N 件書き換わると、端末ごとに N 回、全件を読み直していた。
+// 「繰り返しの予定」と、その色（以前の分類）だけを読む。Realtime でこの2つが変わったときに使う。
+// この画面から書き換える所は無い（読むだけ）。
 export async function loadMetaFromSupabase() {
   if (!isSupabaseEnabled) return null
   try {
     const [
       { data: catRows, error: e1 },
       { data: ruleRows, error: e2 },
-      { data: orderRows, error: e3 },
     ] = await Promise.all([
       supabase.from('categories').select('*').order('sort_order'),
       supabase.from('project_rules').select('*'),
-      supabase.from('project_order').select('*'),
     ])
-    if (e1 || e2 || e3) return null
-    const projectOrder = {}
-    for (const row of orderRows) projectOrder[row.category] = row.projects
+    if (e1 || e2) return null
     return {
       categories: catRows.map(rowToCategory),
       projectRules: rowsToProjectRules(ruleRows),
-      projectOrder,
     }
   } catch {
     return null
@@ -320,7 +283,6 @@ export async function loadFromSupabase() {
       { data: taskRows, error: e1 },
       { data: catRows, error: e2 },
       { data: ruleRows, error: e3 },
-      { data: orderRows, error: e4 },
       { data: trayRows, error: e5 },
     ] = await Promise.all([
       // 並び順を指定しないと、Postgres は更新のたびに違う順で返す。
@@ -331,18 +293,12 @@ export async function loadFromSupabase() {
       selectAllRows('tasks', ['id']),
       supabase.from('categories').select('*').order('sort_order'),
       supabase.from('project_rules').select('*'),
-      supabase.from('project_order').select('*'),
       selectAllRows('tray_items', ['sort_order', 'id']),
     ])
 
-    if (e1 || e2 || e3 || e4 || e5) {
-      console.error('[db] Supabase load error', e1 || e2 || e3 || e4 || e5)
+    if (e1 || e2 || e3 || e5) {
+      console.error('[db] Supabase load error', e1 || e2 || e3 || e5)
       return null
-    }
-
-    const projectOrder = {}
-    for (const row of orderRows) {
-      projectOrder[row.category] = row.projects
     }
 
     // 列が無いと分かったら、送るのをやめて画面にも知らせる。
@@ -363,7 +319,6 @@ export async function loadFromSupabase() {
       tasks: taskRows.map(rowToTask),
       categories: catRows.map(rowToCategory),
       projectRules: rowsToProjectRules(ruleRows),
-      projectOrder,
       inboxItems: trayRows.map(rowToTray),
     }
   } catch (err) {
@@ -374,24 +329,17 @@ export async function loadFromSupabase() {
 
 // --- Supabase save (upsert everything) ---
 
-export async function saveToSupabase({ tasks, categories, projectRules, projectOrder, inboxItems, deletedTaskIds = [], deletedTrayIds = [] }) {
+// 送るのはタスクと TRAY だけ。「繰り返しの予定」とその色は読むだけなので送らない。
+export async function saveToSupabase({ tasks, inboxItems, deletedTaskIds = [], deletedTrayIds = [] }) {
   if (!isSupabaseEnabled) return
   try {
-    const orderRows = Object.entries(projectOrder).map(([category, projects]) => ({
-      category,
-      projects,
-    }))
-
     // 一度に何本も投げると、弱い回線では「どれか」が落ちる（落ちる先は毎回変わる）。
     // 順番に1本ずつ送る。少し遅くなるが、落ちる確率はずっと下がる。
     // 中身が無いものは、そもそも投げない。
     const results = []
     results.push(tasks.length ? await upsertTasksTolerantly(() => tasks.map(taskToRow)) : { error: null })
-    results.push(await upsertChunked('categories', categories.map(categoryToRow), 'id'))
-    results.push(await upsertChunked('project_rules', projectRulesToRows(projectRules), 'id'))
-    results.push(await upsertChunked('project_order', orderRows, 'category'))
     results.push(await upsertChunked('tray_items', inboxItems.map(trayToRow), 'id'))
-    const labels = ['tasks', 'categories', 'project_rules', 'project_order', 'tray_items']
+    const labels = ['tasks', 'tray_items']
     const errors = []
     results.forEach((r, i) => { if (r.error) { console.error(`[db] save error (${labels[i]})`, r.error); errors.push(`${labels[i]}: ${r.error.message}`) } })
     // 消す側の失敗を黙って捨てない。消えていないのに消したつもりでいると、
@@ -425,11 +373,6 @@ export async function deleteTask(id) {
 export async function deleteTrayItem(id) {
   if (!isSupabaseEnabled) return
   await supabase.from('tray_items').delete().eq('id', id)
-}
-
-export async function deleteProjectRule(key) {
-  if (!isSupabaseEnabled) return
-  await supabase.from('project_rules').delete().eq('id', key)
 }
 
 // --- App settings (key/value) ---
@@ -500,7 +443,7 @@ export async function upsertTrayRow(item, index = 0) {
 
 // --- Realtime subscription ---
 
-export function subscribeRealtime({ onTaskChange, onTrayChange, onCategoryChange, onProjectRuleChange, onProjectOrderChange, onStatusChange }) {
+export function subscribeRealtime({ onTaskChange, onTrayChange, onCategoryChange, onProjectRuleChange, onStatusChange }) {
   if (!isSupabaseEnabled) { onStatusChange?.('disabled'); return () => {} }
 
   // 口の名前は毎回変える。同じ名前で作り直すと、supabase-js は閉じかけの古い口を
@@ -518,9 +461,6 @@ export function subscribeRealtime({ onTaskChange, onTrayChange, onCategoryChange
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'project_rules' }, (payload) => {
       onProjectRuleChange?.(payload)
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_order' }, (payload) => {
-      onProjectOrderChange?.(payload)
     })
     .subscribe((status, err) => {
       if (err) console.error('[db] realtime subscribe error', err)

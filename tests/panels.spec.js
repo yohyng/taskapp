@@ -54,7 +54,6 @@ test.describe("PJボードをやめたあと", () => {
       t("c", "もと PJ の子", { category: "WORK", project: "ALPHA", plain: false, parentId: "p" }),
     ],
     categories: [{ key: "WORK", label: "WORK", tone: "sky" }],
-    projectOrder: { WORK: ["ALPHA"] },
   };
 
   test("PJ の列はもう画面に出ない", async ({ page, seed }) => {
@@ -75,36 +74,12 @@ test.describe("PJボードをやめたあと", () => {
     await expect(page.getByText("もと PJ の親", { exact: true })).toBeVisible();
   });
 
-  test("残った所属は設定から外せる", async ({ page, seed }) => {
+  test("古い所属を消すボタンは、もう設定に無い（残っていても何も起きないので要らない）", async ({ page, seed }) => {
     await seed(PJ);
     await openSettings(page);
-    await page.getByRole("button", { name: "残っている Category / Project を消す" }).click();
-    await page.getByRole("button", { name: /もう一度押すと実行/ }).click();
-
-    await expect.poll(async () => (await byTitle(page, "もと PJ の親")).project).toBe("");
-    expect((await byTitle(page, "もと PJ の親")).category).toBe("");
-    // 親子も中身もそのまま
-    expect((await byTitle(page, "もと PJ の子")).parentId).toBe("p");
-    expect(await storedTasks(page)).toHaveLength(2);
-  });
-
-  test("一度押しただけでは動かない", async ({ page, seed }) => {
-    await seed(PJ);
-    await openSettings(page);
-    await page.getByRole("button", { name: "残っている Category / Project を消す" }).click();
-    await expect(page.getByRole("button", { name: /もう一度押すと実行/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Category \/ Project/ })).toHaveCount(0);
+    // 所属の欄そのものは書き換えない
     expect((await byTitle(page, "もと PJ の親")).project).toBe("ALPHA");
-  });
-
-  test("取り消しで元に戻る", async ({ page, seed }) => {
-    await seed(PJ);
-    await openSettings(page);
-    await page.getByRole("button", { name: "残っている Category / Project を消す" }).click();
-    await page.getByRole("button", { name: /もう一度押すと実行/ }).click();
-    await expect.poll(async () => (await byTitle(page, "もと PJ の親")).project).toBe("");
-
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+z");
-    await expect.poll(async () => (await byTitle(page, "もと PJ の親")).project).toBe("ALPHA");
+    expect((await byTitle(page, "もと PJ の子")).parentId).toBe("p");
   });
 });

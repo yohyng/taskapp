@@ -79,7 +79,7 @@ describe("その1手で動いた行だけを戻す", () => {
 
 describe("状態まるごと", () => {
   it("その1手で触っていない部分（TRAY・カテゴリ）は、今の姿を保つ", () => {
-    const before = { tasks: [r("a", "あ")], inboxItems: [], categories: [{ key: "W" }], projectRules: {}, projectOrder: {} };
+    const before = { tasks: [r("a", "あ")], inboxItems: [], categories: [{ key: "W" }], projectRules: {} };
     const after = { ...before, tasks: [r("a", "ああ")] };
     const now = { ...after, inboxItems: [r("t", "iPad の TRAY")], categories: [{ key: "W" }, { key: "N" }] };
     const got = shiftState(after, before, now);
@@ -89,7 +89,7 @@ describe("状態まるごと", () => {
   });
 
   it("その1手で変えた設定は戻る", () => {
-    const before = { tasks: [], inboxItems: [], categories: [], projectRules: {}, projectOrder: {} };
+    const before = { tasks: [], inboxItems: [], categories: [], projectRules: {} };
     const after = { ...before, projectRules: { "W::P": { recurrence: "weekly" } } };
     expect(shiftState(after, before, after).projectRules).toEqual({});
   });

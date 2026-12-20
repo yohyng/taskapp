@@ -27,7 +27,7 @@ async function open(page, tasks, mode = "list") {
     },
     [STORAGE_KEY, {
       tasks, categories: [{ key: "W", label: "W", tone: "sky" }],
-      projectRules: {}, projectOrder: {}, inboxItems: [],
+      projectRules: {}, inboxItems: [],
     }, mode]
   );
   await page.goto("/");

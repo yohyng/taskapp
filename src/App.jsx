@@ -37,7 +37,7 @@ import { followUpdates, reloadToLatest, watchForUpdates } from "./lib/app-update
 import { onFetchTimeout } from "./lib/fetch-timeout";
 import { usageCounts, formatUsage } from "./lib/usage-report";
 import { accountInfo, columnSupported, loadMetaFromSupabase } from "./lib/db";
-import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, deleteProjectRule as dbDeleteProjectRule, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
+import { loadLocal, saveLocal, loadFromSupabase, saveToSupabase, getMissingOptionalColumns, optionalColumnsSql, fieldsForColumns, deleteTask as dbDeleteTask, deleteTrayItem as dbDeleteTrayItem, upsertTaskRow as dbUpsertTaskRow, upsertTrayRow as dbUpsertTrayRow, loadSettings as dbLoadSettings, saveSetting as dbSaveSetting, rowToTask, rowToTray, subscribeRealtime } from "./lib/db";
 import { supabase, isSupabaseEnabled } from "./lib/supabase";
 import { toDateKey, getWeekDays, weekDateKeys, isToday as schedIsToday, isThisWeek as schedIsThisWeek, isThisWeekUnscheduled, rootTasksForDay, ruleMatchesWeekday } from "./lib/scheduling";
 import { motion, AnimatePresence } from "framer-motion";
@@ -117,37 +117,27 @@ function taskFirstCollision(args) {
   if (activeType === "column") {
     return pick(["column"]).length ? pick(["column"]) : hits;
   }
-  if (activeType === "project") {
-    const p = pick(["project"]);
-    return p.length ? p : (pick(["column"]).length ? pick(["column"]) : hits);
-  }
 
   // タスク/TRAYアイテム: カード → 枠 の順で優先（カラム跨ぎ対応）
   const cardHits = pick(["task-in-day", "task-in-today", "task-in-weekly", "task", "tray"]);
   if (cardHits.length > 0) return cardHits;
   const headHits = pick(["day-header"]);
   if (headHits.length > 0) return headHits;
-  const zoneHits = pick(["project", "today", "weekly", "day-column", "tray-zone"]);
+  const zoneHits = pick(["today", "weekly", "day-column", "tray-zone"]);
   if (zoneHits.length > 0) return zoneHits;
   return hits;
 }
 
+// 繰り返しの予定の色。以前の「分類」の名残で、色を決めるためだけに読む。
 const DEFAULT_CATEGORIES = [
   { key: "NOMLAB", label: "NOMLAB PJ", tone: "rose" },
   { key: "NOMURA", label: "NOMURA PJ", tone: "purple" },
   { key: "PRIVATE", label: "PRIVATE PJ", tone: "blue" },
 ];
 
-const DEFAULT_PROJECT_RULES = {
-  "NOMLAB::空間デザイン試論": {
-    recurrence: "weekly",
-    recurrenceDay: 3,
-    recurrenceStart: "",
-    recurrenceEnd: "",
-  },
-};
-
-const DEFAULT_PROJECT_ORDER = {};
+// 繰り返しの予定（カレンダーと 7days に出る「↺ 名前」）。
+// もとはプロジェクトごとの決まりだったので、キーは「色のキー::名前」の形のまま。
+const DEFAULT_PROJECT_RULES = {};
 
 // タスク個別の見た目
 const TASK_TEXT_COLORS = [
@@ -493,7 +483,6 @@ const APP_THEME_PRESETS = [
   { name: "薄灰", bg: "#e8e8ea", text: "#18181b" },
 ];
 
-const NO_CATEGORY_LABEL = "---";
 
 const TONES = ["rose", "purple", "blue", "amber", "green", "cyan", "orange", "neutral"];
 
@@ -549,58 +538,55 @@ const TONE_MAP = {
 };
 
 const SAMPLE_TASKS = [
-  // NOMLAB PJ
-  { id: "n1", title: "全体スケジュール", category: "NOMLAB", project: "空間デザイン試論", status: "未着手", thisWeek: false, parentId: null, memo: "スクショのトグル名をProjectとして登録。プロジェクト単位で毎週水曜に作業日", dueDate: "2026-05-29" },
-  { id: "n2", title: "植物アプローチ資料作成", category: "NOMLAB", project: "現象", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n3", title: "新しいプリンターでテスト", category: "NOMLAB", project: "Shiki", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n4", title: "複雑な形状テストで作ってみる", category: "NOMLAB", project: "Shiki", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n5", title: "HPを空間系に変更", category: "NOMLAB", project: "torinome", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n6", title: "AND対応→", category: "NOMLAB", project: "torinome", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n7", title: "DSAのSHOPリスト作成", category: "NOMLAB", project: "空間シンクタンク", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n8", title: "DSAの画像全部ダウンロード", category: "NOMLAB", project: "空間ゆらぎ/AI", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-05-31" },
-  { id: "n9", title: "空間の動画解析可能かやってみる", category: "NOMLAB", project: "空間ゆらぎ/AI", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n10", title: "ラジオ企画", category: "NOMLAB", project: "選書企画・コラム", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n11", title: "年内テーマ検討", category: "NOMLAB", project: "選書企画・コラム", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "n12", title: "鍋コラム清書", category: "NOMLAB", project: "選書企画・コラム", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n1", title: "全体スケジュール", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "スクショのトグル名をProjectとして登録。プロジェクト単位で毎週水曜に作業日", dueDate: "2026-05-29" },
+  { id: "n2", title: "植物アプローチ資料作成", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n3", title: "新しいプリンターでテスト", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n4", title: "複雑な形状テストで作ってみる", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n5", title: "HPを空間系に変更", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n6", title: "AND対応→", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n7", title: "DSAのSHOPリスト作成", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n8", title: "DSAの画像全部ダウンロード", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-05-31" },
+  { id: "n9", title: "空間の動画解析可能かやってみる", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n10", title: "ラジオ企画", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n11", title: "年内テーマ検討", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "n12", title: "鍋コラム清書", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
 
-  // NOMURA PJ
-  { id: "m1", title: "次回定例に向けてプロト作成", category: "NOMURA", project: "DESIGNART2026", status: "未着手", thisWeek: false, parentId: null, memo: "親タスク。下に実制作タスクを配置", dueDate: "2026-05-30" },
-  { id: "m2", title: "スタッフとワイヤーと下地", category: "NOMURA", project: "DESIGNART2026", status: "未着手", thisWeek: false, parentId: "m1", memo: "", dueDate: "" },
-  { id: "m3", title: "3Dプリントでオスメス作っておく", category: "NOMURA", project: "DESIGNART2026", status: "未着手", thisWeek: false, parentId: "m1", memo: "", dueDate: "" },
-  { id: "m4", title: "会場選定", category: "NOMURA", project: "DESIGNART2026", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m5", title: "芝浦工大トーク関連", category: "NOMURA", project: "歓びと感動学", status: "未着手", thisWeek: false, parentId: null, memo: "親タスク", dueDate: "" },
-  { id: "m6", title: "かずさん人事連絡待ち", category: "NOMURA", project: "歓びと感動学", status: "未着手", thisWeek: false, parentId: "m5", memo: "", dueDate: "" },
-  { id: "m7", title: "人事と連携したノムラのプレゼンにもなるような立て付けにする", category: "NOMURA", project: "歓びと感動学", status: "未着手", thisWeek: false, parentId: "m5", memo: "", dueDate: "" },
-  { id: "m8", title: "感動学資料まとめ", category: "NOMURA", project: "歓びと感動学", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m9", title: "訂正シール確認→確認後酒井さん連絡", category: "NOMURA", project: "歓びと感動学", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m10", title: "なんとなくひきこもりと空間フォロー", category: "NOMURA", project: "学校空間リサーチ", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m11", title: "ノムラの空間、竣工実績ベースに読み解いて、それを教育空間にパラフレーズするなら、のシステムというか資料作成しておくといいかも", category: "NOMURA", project: "学校空間リサーチ", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m12", title: "記憶と脳の書籍読んでおく", category: "NOMURA", project: "記憶と空間リサーチ", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m13", title: "Akariyaサンプル待ち", category: "NOMURA", project: "Other", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "m14", title: "8月伊藤亜紗さん？連絡", category: "NOMURA", project: "Other", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m1", title: "次回定例に向けてプロト作成", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "親タスク。下に実制作タスクを配置", dueDate: "2026-05-30" },
+  { id: "m2", title: "スタッフとワイヤーと下地", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: "m1", memo: "", dueDate: "" },
+  { id: "m3", title: "3Dプリントでオスメス作っておく", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: "m1", memo: "", dueDate: "" },
+  { id: "m4", title: "会場選定", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m5", title: "芝浦工大トーク関連", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "親タスク", dueDate: "" },
+  { id: "m6", title: "かずさん人事連絡待ち", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: "m5", memo: "", dueDate: "" },
+  { id: "m7", title: "人事と連携したノムラのプレゼンにもなるような立て付けにする", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: "m5", memo: "", dueDate: "" },
+  { id: "m8", title: "感動学資料まとめ", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m9", title: "訂正シール確認→確認後酒井さん連絡", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m10", title: "なんとなくひきこもりと空間フォロー", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m11", title: "ノムラの空間、竣工実績ベースに読み解いて、それを教育空間にパラフレーズするなら、のシステムというか資料作成しておくといいかも", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m12", title: "記憶と脳の書籍読んでおく", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m13", title: "Akariyaサンプル待ち", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "m14", title: "8月伊藤亜紗さん？連絡", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
 
-  // PRIVATE PJ
-  { id: "p1", title: "婚姻届は7月19日提出に向けて調整", category: "PRIVATE", project: "結婚回り", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-07-19" },
-  { id: "p2", title: "結婚指輪刻印をティファニーに送る", category: "PRIVATE", project: "結婚回り", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "p3", title: "ゲンロン9月に提出", category: "PRIVATE", project: "結婚回り", status: "未着手", thisWeek: false, parentId: null, memo: "親タスク", dueDate: "" },
-  { id: "p4", title: "社外活動申請", category: "PRIVATE", project: "結婚回り", status: "未着手", thisWeek: false, parentId: "p3", memo: "", dueDate: "" },
-  { id: "p5", title: "6月6日の落款前とあと予定検討する", category: "PRIVATE", project: "京都西陣関連", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-06-06" },
-  { id: "p6", title: "6月4日定例に向けて資料作る", category: "PRIVATE", project: "GEA", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-06-04" },
-  { id: "p7", title: "SCOOP受け取りしたい", category: "PRIVATE", project: "GEA", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "p8", title: "ラグジュアリーとはなにか？", category: "PRIVATE", project: "被蜜空間研究", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
-  { id: "p9", title: "ムードボードについて調べておく", category: "PRIVATE", project: "被蜜空間研究", status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "p1", title: "婚姻届は7月19日提出に向けて調整", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-07-19" },
+  { id: "p2", title: "結婚指輪刻印をティファニーに送る", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "p3", title: "ゲンロン9月に提出", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "親タスク", dueDate: "" },
+  { id: "p4", title: "社外活動申請", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: "p3", memo: "", dueDate: "" },
+  { id: "p5", title: "6月6日の落款前とあと予定検討する", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-06-06" },
+  { id: "p6", title: "6月4日定例に向けて資料作る", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "2026-06-04" },
+  { id: "p7", title: "SCOOP受け取りしたい", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "p8", title: "ラグジュアリーとはなにか？", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
+  { id: "p9", title: "ムードボードについて調べておく", category: "", project: "", plain: true, status: "未着手", thisWeek: false, parentId: null, memo: "", dueDate: "" },
 
   // Weekly Task column
-  { id: "w1", title: "クリーニング受け取り", category: "PRIVATE", project: "Other", status: "未着手", thisWeek: true, parentId: null, memo: "Weekly Taskから取り込み", dueDate: "" },
-  { id: "w2", title: "経費精算", category: "PRIVATE", project: "経費精算", status: "未着手", thisWeek: true, parentId: null, memo: "親タスク。Weekly Taskに表示", dueDate: "" },
-  { id: "w3", title: "会議交際費申請", category: "PRIVATE", project: "経費精算", status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
-  { id: "w4", title: "風HDMI無線登録", category: "PRIVATE", project: "経費精算", status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
-  { id: "w5", title: "タクシー登録", category: "PRIVATE", project: "経費精算", status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
-  { id: "w6", title: "AVPレンズ登録", category: "PRIVATE", project: "経費精算", status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
-  { id: "w7", title: "ニンジャマスク買うといいかも", category: "PRIVATE", project: "Other", status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
-  { id: "w8", title: "SIC訪問の件→いったん未来創研メンバーとミラノメンバーに聞く。先着10名でスケジューリングする→それ次第候補日作成で、須藤さん連絡", category: "NOMURA", project: "Other", status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
-  { id: "w9", title: "ゲンロン編集部配本？", category: "PRIVATE", project: "Other", status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
-  { id: "w10", title: "ToDo", category: "PRIVATE", project: "Other", status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
+  { id: "w1", title: "クリーニング受け取り", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "Weekly Taskから取り込み", dueDate: "" },
+  { id: "w2", title: "経費精算", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "親タスク。Weekly Taskに表示", dueDate: "" },
+  { id: "w3", title: "会議交際費申請", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
+  { id: "w4", title: "風HDMI無線登録", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
+  { id: "w5", title: "タクシー登録", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
+  { id: "w6", title: "AVPレンズ登録", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: "w2", memo: "", dueDate: "" },
+  { id: "w7", title: "ニンジャマスク買うといいかも", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
+  { id: "w8", title: "SIC訪問の件→いったん未来創研メンバーとミラノメンバーに聞く。先着10名でスケジューリングする→それ次第候補日作成で、須藤さん連絡", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
+  { id: "w9", title: "ゲンロン編集部配本？", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
+  { id: "w10", title: "ToDo", category: "", project: "", plain: true, status: "未着手", thisWeek: true, parentId: null, memo: "", dueDate: "" },
 ];
 
 const SAMPLE_INBOX = [
@@ -650,10 +636,6 @@ function normalizeBlockText(text) {
     .map((line) => line.replace(/[^\S\n]+/g, " ").trim())
     .join("\n")
     .replace(/^\n+|\n+$/g, "");
-}
-
-function projectKey(category, project) {
-  return `${category}::${project}`;
 }
 
 function getNthWeekdayDate(year, month, weekday, nth) {
@@ -709,9 +691,10 @@ function matchesProjectRule(rule, date) {
   return false;
 }
 
-function projectLabelFromKey(key) {
-  const [category, ...rest] = key.split("::");
-  return { category, project: rest.join("::") };
+// 繰り返しの予定のキーは「色のキー::名前」（もとは 分類::プロジェクト）。
+function repeatInfoFromKey(key) {
+  const [colorKey, ...rest] = String(key).split("::");
+  return { colorKey, name: rest.join("::") };
 }
 
 const FONT_OPTIONS = [
@@ -761,7 +744,7 @@ function normalizeTask(task) {
 
 // フォーカスモード: propsのバケツリレーを避けてContextで配る
 
-// 選択状態。7days は SevenDayView→DayColumn→DayProjectGroup→DayTask と深いので
+// 選択状態。7days は SevenDayView→DayColumn→DayTask と深いので
 // props ではなく Context で配る。
 const SelectionContext = React.createContext({ selectedIds: null, toggleTask: null, selectRange: null, noteAnchor: null, selectMany: null });
 function useSelection() {
@@ -943,23 +926,21 @@ function App() {
   const [boot] = useState(() => {
     try {
       const raw = loadLocal();
-      if (!raw) return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, projectOrder: DEFAULT_PROJECT_ORDER, inboxItems: SAMPLE_INBOX };
+      if (!raw) return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, inboxItems: SAMPLE_INBOX };
       return {
         tasks: (raw.tasks || SAMPLE_TASKS).map(normalizeTask),
         categories: raw.categories || DEFAULT_CATEGORIES,
         projectRules: raw.projectRules || DEFAULT_PROJECT_RULES,
-        projectOrder: raw.projectOrder || DEFAULT_PROJECT_ORDER,
         inboxItems: raw.inboxItems || SAMPLE_INBOX,
       };
     } catch {
-      return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, projectOrder: DEFAULT_PROJECT_ORDER, inboxItems: SAMPLE_INBOX };
+      return { tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, inboxItems: SAMPLE_INBOX };
     }
   });
 
   const [tasks, setTasks] = useState(boot.tasks);
   const [categories, setCategories] = useState(boot.categories);
   const [projectRules, setProjectRules] = useState(boot.projectRules || DEFAULT_PROJECT_RULES);
-  const [projectOrder, setProjectOrder] = useState(boot.projectOrder || DEFAULT_PROJECT_ORDER);
   const [appTheme, setAppTheme] = useState(() => {
     try {
       const raw = localStorage.getItem("taskspace-app-theme");
@@ -1029,10 +1010,6 @@ function App() {
   const [weeklyFlat, setWeeklyFlat] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState(null);
   const [pendingEditId, setPendingEditId] = useState(null);
-  const [selectedProject, setSelectedProject] = useState(null);
-  const [quickMemo, setQuickMemo] = useState("");
-  const [quickCategory, setQuickCategory] = useState(boot.categories[0]?.key || "NOMLAB");
-  const [quickProject, setQuickProject] = useState("空間シンクタンク");
   const [collapsed, setCollapsed] = useState({});
   // トグルの開閉は全ビュー共通。以前は本文（BlockArea）だけが持っていたので、
   // TRAY や 7days でトグルにしても開閉できなかった。
@@ -1114,7 +1091,6 @@ function App() {
       return saved >= 72 ? saved : QUICK_ADD_HEIGHT;
     } catch { return QUICK_ADD_HEIGHT; }
   });
-  const [showMovePanel, setShowMovePanel] = useState(false);
   const [zoom, setZoom] = useState(() => parseFloat(localStorage.getItem("taskspace-zoom") || "1"));
   const [fontSize, setFontSize] = useState(() => parseFloat(localStorage.getItem("taskspace-fontsize") || "1.2"));
   const [leftPanelHorizontal, setLeftPanelHorizontal] = useState(() => localStorage.getItem("taskspace-left-horizontal") === "true");
@@ -1136,34 +1112,6 @@ function App() {
       try { localStorage.setItem("taskspace-hidden-panels", JSON.stringify([...next])); } catch { /* quota */ }
       return next;
     });
-  }
-
-  // PJボードをやめたあと、タスクに残っている Category / Project を外す。
-  // 消すのではなく所属を外すだけなので、親子も中身もそのまま。
-  const [confirmUnproject, setConfirmUnproject] = useState(false);
-  function moveProjectTasksToTray() {
-    // 保管済みも含めて外す。箱はタスクの Category / Project から
-    // 組み立てられるので、1件でも残っていると箱が消えない。
-    const targets = tasks.filter((t) => t.category || t.project);
-    // 中身が空でも、箱（プロジェクトの定義）が残っていれば片付ける。
-    // ここで止めると、空の箱だけが消せなくなる。
-    const boxes = Object.keys(projectOrder || {}).reduce((n, k) => n + (projectOrder[k]?.length || 0), 0)
-      + Object.keys(projectRules || {}).length;
-    if (!targets.length && !boxes) { setToast("片付けるものがありません"); return; }
-    const ids = new Set(targets.map((t) => t.id));
-    commitState((current) => ({
-      ...current,
-      tasks: (current.tasks || []).map((t) => (
-        ids.has(t.id) ? { ...t, category: "", project: "", plain: true } : t
-      )),
-      // プロジェクトの定義も空にする。中身を出したあとの空の箱を残さない。
-      projectRules: {},
-      projectOrder: {},
-    }));
-    setToast(targets.length
-      ? `${targets.length}件を TRAY に移し、プロジェクトを消しました（取り消せます）`
-      : "空のプロジェクトを消しました（取り消せます）");
-    setConfirmUnproject(false);
   }
 
   const DEFAULT_SECTION_LABELS = { tray: "TRAY", today: "Today", weekly: "Weekly List", "7days": "7Days", calendar: "Calendar" };
@@ -1189,7 +1137,6 @@ function App() {
       return next;
     });
   }
-  const [newColumn, setNewColumn] = useState({ key: "NEW", label: "NEW PJ", tone: "green" });
   const [calendarMonth, setCalendarMonth] = useState(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1); });
   const [mobileView, setMobileView] = useState("board");
   const [show7Days, setShow7Days] = useState(() => localStorage.getItem("taskspace-show7days") !== "false");
@@ -1243,7 +1190,7 @@ function App() {
       patch = { scheduledDate: dst.date, dueDate: dst.date, today: false, thisWeek: false, parentId: null };
       label = `${dst.label}の終日`;
     } else if (dst.type === "day-column") {
-      patch = { scheduledDate: dst.date, today: false, thisWeek: false, parentId: null, category: "", project: "" };
+      patch = { scheduledDate: dst.date, today: false, thisWeek: false, parentId: null };
       label = dst.date === tKey ? "今日" : dst.label;
     } else if (dst.type === "today") {
       patch = { scheduledDate: tKey, today: false, thisWeek: false };
@@ -1251,9 +1198,6 @@ function App() {
     } else if (dst.type === "weekly") {
       patch = { thisWeek: true, today: false, scheduledDate: "" };
       label = "Weekly";
-    } else if (dst.type === "project") {
-      patch = { category: dst.category, project: dst.project, parentId: null };
-      label = `${dst.category} / ${dst.project}`;
     } else if (dst.type === "page-zone" || dst.type === "page-block") {
       // ブロック本文へは、親子をそのまま連れて移す
       const target = dst.type === "page-block" ? taskMap.get(dst.id) : null;
@@ -1265,7 +1209,7 @@ function App() {
       const target = taskMap.get(dst.id);
       if (!target || ids.includes(dst.id)) return false;
       if (dst.type === "task-in-day") {
-        patch = { scheduledDate: dayOfTask(target), today: false, thisWeek: false, parentId: null, category: "", project: "" };
+        patch = { scheduledDate: dayOfTask(target), today: false, thisWeek: false, parentId: null };
         label = "同じ日";
       } else if (dst.type === "task-in-today") {
         patch = { scheduledDate: tKey, today: false, thisWeek: false };
@@ -1274,8 +1218,9 @@ function App() {
         patch = { thisWeek: true, today: false, scheduledDate: "" };
         label = "Weekly";
       } else {
-        patch = { category: target.category, project: target.project, parentId: null };
-        label = `${target.category} / ${target.project}`;
+        // TRAY の中のタスクの上：親子をほどいて並べるだけ
+        patch = { parentId: null };
+        label = "TRAY";
       }
     }
 
@@ -1286,9 +1231,7 @@ function App() {
       if (!idSet.has(t.id)) return t;
       // 箱の中のタスクは、まとめて日へ落としても箱に置いたまま、日付だけ付ける
       if (toDay && isBoxTask(t)) return { ...t, scheduledDate: patch.scheduledDate, today: false, thisWeek: false };
-      // 曜日の列へまとめて落としたときも、プロジェクトのタスクはプロジェクトを保つ
-      const keep = dst.type === "day-column" && t.category && t.project ? { category: t.category, project: t.project } : {};
-      return { ...t, ...patch, ...keep };
+      return { ...t, ...patch };
     }));
     setToast(`${ids.length}件を${label}に移動しました`);
     return true;
@@ -1419,26 +1362,21 @@ function App() {
 
     // Tray → Today (列全体 or Today内のタスクカード上にドロップした場合も同様に処理)
     if (src.type === "tray" && (dst.type === "today" || dst.type === "task-in-today")) {
-      acceptInboxItem(src.id, "", "", { today: true, plain: true });
-      setToast("TRAYからTodayにカテゴリなしタスクとして追加しました");
+      acceptInboxItem(src.id, { today: true });
+      setToast("TRAYからTodayに追加しました");
       return;
     }
 
     // Tray → Weekly (列全体 or Weekly内のタスクカード上にドロップした場合も同様に処理)
     if (src.type === "tray" && (dst.type === "weekly" || dst.type === "task-in-weekly")) {
-      acceptInboxItem(src.id, "", "", { thisWeek: true, plain: true });
-      setToast("TRAYからWeeklyにカテゴリなしタスクとして追加しました");
+      acceptInboxItem(src.id, { thisWeek: true });
+      setToast("TRAYからWeeklyに追加しました");
       return;
     }
 
-    // Tray → Project (プロジェクト枠 or その中のタスク上にドロップした場合も処理)
-    if (src.type === "tray" && dst.type === "project") {
-      acceptInboxItem(src.id, dst.category, dst.project);
-      return;
-    }
+    // Tray → TRAY の中のタスクの上：タスクとして受け入れる
     if (src.type === "tray" && dst.type === "task") {
-      const target = taskMap.get(dst.id);
-      if (target) acceptInboxItem(src.id, target.category, target.project);
+      acceptInboxItem(src.id);
       return;
     }
 
@@ -1479,7 +1417,6 @@ function App() {
         const target = taskMap.get(dst.id);
         if (target && dragged && target.parentId !== src.id) {
           if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
-          // Today内では category/project は変えず parentId のみ変更
           upsertTask({ id: src.id, parentId: dst.id });
           setToast(`親子化：「${target.title}」の子タスクにしました`);
           return;
@@ -1510,7 +1447,6 @@ function App() {
         const target = taskMap.get(dst.id);
         if (target && dragged && target.parentId !== src.id) {
           if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
-          // Weekly内では category/project は変えず parentId のみ変更
           upsertTask({ id: src.id, parentId: dst.id });
           setToast(`親子化：「${target.title}」の子タスクにしました`);
           return;
@@ -1520,39 +1456,21 @@ function App() {
       return;
     }
 
-    // Task → Project (drop on project zone or on another task in a project)
-    if (src.type === "task" && dst.type === "project") {
-      const task = taskMap.get(src.id);
-      if (!task) return;
-      upsertTask({ id: src.id, category: dst.category, project: dst.project, parentId: null });
-      setToast(task.parentId ? `親子解除：${dst.category} / ${dst.project} の並列タスクにしました` : `移動：${dst.category} / ${dst.project} に変更しました`);
-      return;
-    }
-
-    // Task dropped on another task (parent-child or cross-project move)
+    // Task → TRAY の中のタスク：下半分に落とすと子にする。自分の親に落とすと親子をほどく。
     if (src.type === "task" && dst.type === "task" && src.id !== dst.id) {
       const droppedOn = taskMap.get(dst.id);
       const dragged = taskMap.get(src.id);
       if (!droppedOn || !dragged) return;
       if (droppedOn.parentId === src.id) return; // avoid cycle
-      // 自分の親にドロップ → 並列化（親子解除）
       if (dragged.parentId === dst.id) {
         upsertTask({ id: src.id, parentId: droppedOn.parentId ?? null });
         setToast("並列化：親子を解除しました");
         return;
       }
-      const movedAcrossProject = dragged.category !== droppedOn.category || dragged.project !== droppedOn.project;
-      if (movedAcrossProject) {
-        upsertTask({ id: src.id, parentId: null, category: droppedOn.category, project: droppedOn.project });
-        setToast(`移動：${droppedOn.category} / ${droppedOn.project} の並列タスクにしました`);
-      } else {
-        if (isBottomHalf()) {
-          if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
-          upsertTask({ id: src.id, parentId: dst.id, category: droppedOn.category, project: droppedOn.project });
-          setToast(`親子化：「${droppedOn.title}」の子タスクにしました`);
-        } else {
-          moveProjectTask(src.id, dst.id, true);
-        }
+      if (isBottomHalf()) {
+        if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
+        upsertTask({ id: src.id, parentId: dst.id });
+        setToast(`親子化：「${droppedOn.title}」の子タスクにしました`);
       }
       return;
     }
@@ -1580,12 +1498,8 @@ function App() {
       }
       if (taskDepth(dst.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
       // 子として紐付け。scheduledDate はクリア（親配下に表示）。
-      // プロジェクトのタスクなら、自分のプロジェクトを保つ（札で分かるように）。無ければ親のを継ぐ。
-      const ownProject = !!(dragged.category && dragged.project);
       upsertTask({
         id: src.id, parentId: dst.id,
-        category: ownProject ? dragged.category : target.category,
-        project: ownProject ? dragged.project : target.project,
         ...pjTagPatch(dragged),
         scheduledDate: "", today: false, thisWeek: false, ...OUT_OF_PAGE,
       });
@@ -1595,8 +1509,6 @@ function App() {
 
     // Task → 7-day column
     // scheduledDate を唯一の源として配置。legacy フラグ(today/thisWeek)はクリア。
-    // プロジェクトのタスクは、プロジェクトに紐づいたまま日に置く（日の列では名前の後ろに
-    // プロジェクトの札が付く）。以前はプロジェクトから外していたので、どの案件のものか分からなくなった。
     if (src.type === "task" && dst.type === "day-column") {
       const tKey = toDateKey(new Date());
       const dragged = taskMap.get(src.id);
@@ -1605,16 +1517,14 @@ function App() {
         setToast(`${dst.date === tKey ? "今日" : dst.label}にも出しました（箱にも残っています）`);
         return;
       }
-      const keepProject = !!(dragged?.category && dragged?.project);
       // 本文から持ってきた場合は、本文の持ち物（ページ・段組み）を外す
       upsertTask({
         id: src.id, scheduledDate: dst.date, today: false, thisWeek: false, parentId: null,
-        ...(keepProject ? {} : { category: "", project: "" }),
         ...pjTagPatch(dragged),
         ...OUT_OF_PAGE,
       });
       const where = dst.date === tKey ? "今日" : dst.label;
-      setToast(keepProject ? `${where}に配置しました（${dragged.project} のまま）` : `${where}に配置しました`);
+      setToast(`${where}に配置しました`);
       return;
     }
 
@@ -1734,9 +1644,6 @@ function App() {
   // 本人は送れたつもりで次の端末を開くので、そこで気づけない。
   const saveFailRef = useRef(0);
   const saveRetryTimer = useRef(null);
-  // 分類・繰り返し・並び順は、変わっていないのに毎回送っていた。
-  // 投げる本数が増えるほど、弱い回線では落ちる機会も増える。
-  const sentMetaRef = useRef({ categories: null, projectRules: null, projectOrder: null });
   const [saveTick, setSaveTick] = useState(0);
   // 画面に戻ったとき・通信が戻ったときは、間を置かずにもう一度試す
   useEffect(() => {
@@ -1753,8 +1660,8 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    const data = { tasks, categories, projectRules, projectOrder, inboxItems };
-    saveLocal(data);
+    // 繰り返しの予定とその色は、手元に控えるだけ。この画面から書き換える所は無いので向こうへは送らない。
+    saveLocal({ tasks, categories, projectRules, inboxItems });
     if (supabaseReadyRef.current) {
       clearTimeout(supabaseSaveTimer.current);
       supabaseSaveTimer.current = setTimeout(() => {
@@ -1767,16 +1674,9 @@ function App() {
           .filter(({ item, idx }) => syncedTrayRef.current.get(item.id) !== sig({ ...item, _idx: idx }))
           .map(({ item, idx }) => ({ ...item, sortOrder: idx }));
         if (deletedTaskIds.length || deletedTrayIds.length) addSyncLog(`💾 保存時削除 task:${deletedTaskIds.length}件 tray:${deletedTrayIds.length}件`)
-        const shape = (value) => { try { return JSON.stringify(value); } catch { return null; } };
-        const sentMeta = sentMetaRef.current;
-        const metaNow = { categories: shape(categories), projectRules: shape(projectRules), projectOrder: shape(projectOrder) };
         saveToSupabase({
-          ...data,
           tasks: changedTasks,
           inboxItems: changedInbox,
-          categories: metaNow.categories === sentMeta.categories ? [] : categories,
-          projectRules: metaNow.projectRules === sentMeta.projectRules ? {} : projectRules,
-          projectOrder: metaNow.projectOrder === sentMeta.projectOrder ? {} : projectOrder,
           deletedTaskIds,
           deletedTrayIds,
         }).then((err) => {
@@ -1790,7 +1690,6 @@ function App() {
             if (saveFailRef.current) addSyncLog(`✅ 送り直しました（${saveFailRef.current}回目で成功）`);
             else if (changedTasks.length >= 20) addSyncLog(`💾 ${changedTasks.length}件を送りました`);
             saveFailRef.current = 0;
-            sentMetaRef.current = metaNow;
             rememberSent(changedTasks, deletedTaskIds);
             rememberSynced(null, inboxItems);
           }
@@ -1803,7 +1702,7 @@ function App() {
         })
       }, 1500);
     }
-  }, [tasks, categories, projectRules, projectOrder, inboxItems, saveTick]);
+  }, [tasks, categories, projectRules, inboxItems, saveTick]);
 
   // 描画に入った時刻（この useState の初期化は最初の描画の最中に動く）。
   // 「出しにいく」からここまでが開いていれば、組み立てより手前で待っている。
@@ -1819,7 +1718,7 @@ function App() {
   }, []);
 
   // 向こうの内容を手元に当てる。起動のときと、あとからの読み直しで同じ道を通る。
-  //   起動（initial）… 列の有無を確かめ、分類・繰り返しも含めて当てる
+  //   起動（initial）… 列の有無を確かめ、繰り返しの予定も含めて当てる
   //   読み直し       … 取りこぼした変更を拾う。送信待ちは巻き戻さない
   // 端末に「前回揃った姿」の覚えがあれば、どちらも突き合わせで当てる。
   // 覚えが無い（初めて・キャッシュを消した）ときだけ、向こうを丸ごと採る。
@@ -2036,7 +1935,7 @@ function App() {
     });
   }, []);
 
-  // 分類・繰り返し・並び順の読み直しを、まとめて1回にする。
+  // 繰り返しの予定（とその色）の読み直しを、まとめて1回にする。
   const metaReloadTimer = useRef(null);
   function scheduleMetaReload() {
     clearTimeout(metaReloadTimer.current);
@@ -2047,15 +1946,10 @@ function App() {
       });
     }, 1500);
   }
-  // 向こうの分類・繰り返し・並び順を当て、「その形は向こうにある」と覚える。
-  // 覚えないと、当てた直後の保存で同じものを送り返し、その通知でまた読み直す。
+  // 向こうの「繰り返しの予定」と、その色を当てる。こちらからは書かないので、当てるだけでよい。
   function applyRemoteMeta(meta) {
-    const shape = (value) => { try { return JSON.stringify(value); } catch { return null; } };
-    const sent = { ...sentMetaRef.current };
-    if (meta.categories?.length) { setCategories(meta.categories); sent.categories = shape(meta.categories); }
-    if (Object.keys(meta.projectRules || {}).length) { setProjectRules(meta.projectRules); sent.projectRules = shape(meta.projectRules); }
-    if (Object.keys(meta.projectOrder || {}).length) { setProjectOrder(meta.projectOrder); sent.projectOrder = shape(meta.projectOrder); }
-    sentMetaRef.current = sent;
+    if (meta.categories?.length) setCategories(meta.categories);
+    if (Object.keys(meta.projectRules || {}).length) setProjectRules(meta.projectRules);
   }
 
   // 取りこぼしの回収（設計の段 1）。
@@ -2156,12 +2050,11 @@ function App() {
           });
         });
       },
-      // 分類・繰り返し・並び順は、行ごとに通知が来る。1行ごとに読み直すと、
+      // 繰り返しの予定とその色は、行ごとに通知が来る。1行ごとに読み直すと、
       // まとめて書き換わったときに読み直しが行の数だけ走る（端末の数だけ掛け算）。
       // 少し待ってまとめ、この3つだけを1回読む。
       onCategoryChange: () => { if (live() && supabaseReadyRef.current) scheduleMetaReload(); },
       onProjectRuleChange: () => { if (live() && supabaseReadyRef.current) scheduleMetaReload(); },
-      onProjectOrderChange: () => { if (live() && supabaseReadyRef.current) scheduleMetaReload(); },
       onStatusChange: (status, err) => {
         // 作り直したあとの古い口の知らせは捨てる
         if (!live()) return;
@@ -2187,25 +2080,10 @@ function App() {
   const taskIndex = useMemo(() => ({ byId: taskMap, boxHeads }), [taskMap, boxHeads]);
   const categoryMap = useMemo(() => new Map(categories.map((cat) => [cat.key, cat])), [categories]);
 
-  function categoryTone(categoryKey) {
-    return toneClasses(categoryMap.get(categoryKey)?.tone || "neutral");
+  // 繰り返しの予定の色。キーの頭（以前の分類）で決まる。
+  function repeatTone(colorKey) {
+    return toneClasses(categoryMap.get(colorKey)?.tone || "neutral");
   }
-
-  const projectsByCategory = useMemo(() => {
-    const result = {};
-    categories.forEach((cat) => {
-      const projects = tasks.filter((task) => task.category === cat.key && task.project).map((task) => task.project);
-      const uniqueProjects = Array.from(new Set(projects));
-      const order = projectOrder[cat.key] || [];
-      result[cat.key] = uniqueProjects.sort((a, b) => {
-        const ai = order.indexOf(a);
-        const bi = order.indexOf(b);
-        if (ai !== -1 || bi !== -1) return (ai === -1 ? 9999 : ai) - (bi === -1 ? 9999 : bi);
-        return a.localeCompare(b, "ja");
-      });
-    });
-    return result;
-  }, [tasks, categories, projectOrder]);
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -2214,7 +2092,7 @@ function App() {
       if (!showDone && task.status === "完了") return false;
       if (!q) return true;
       const parent = task.parentId ? taskMap.get(task.parentId)?.title : "";
-      return [task.title, task.category, task.project, task.status, task.memo, task.dueDate, parent]
+      return [task.title, task.status, task.memo, task.dueDate, parent]
         .join(" ")
         .toLowerCase()
         .includes(q);
@@ -2247,8 +2125,8 @@ function App() {
   {
     const c = stateRef.current;
     if (!c || c.tasks !== tasks || c.categories !== categories || c.projectRules !== projectRules
-        || c.projectOrder !== projectOrder || c.inboxItems !== inboxItems) {
-      stateRef.current = { tasks, categories, projectRules, projectOrder, inboxItems };
+        || c.inboxItems !== inboxItems) {
+      stateRef.current = { tasks, categories, projectRules, inboxItems };
     }
   }
 
@@ -2273,7 +2151,6 @@ function App() {
     setTasks(next.tasks);
     setCategories(next.categories);
     setProjectRules(next.projectRules || {});
-    setProjectOrder(next.projectOrder || {});
     setInboxItems(next.inboxItems || []);
     return true;
   }
@@ -2297,19 +2174,6 @@ function App() {
     commitTasks((prev) => prev.map(fn));
   }
 
-  // 起動時に1回だけ: タスクが存在しない孤立 projectRules を永続削除
-  useEffect(() => {
-    const existingKeys = new Set(
-      tasks.filter((t) => t.category && t.project).map((t) => `${t.category}::${t.project}`)
-    );
-    const orphaned = Object.keys(projectRules).filter((k) => !existingKeys.has(k));
-    if (orphaned.length === 0) return;
-    commitState((current) => ({
-      ...current,
-      projectRules: Object.fromEntries(Object.entries(current.projectRules || {}).filter(([k]) => existingKeys.has(k))),
-    }));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
   // 履歴の1手を画面へ当てる。最新の写し（stateRef）も同時に進めて、
   // 直後の書き込みが戻す前の姿を元にしないようにする。
   // 写しを丸ごと当てるのではなく、その1手で動いた行だけを戻す（undo-rebase）。
@@ -2325,7 +2189,6 @@ function App() {
     setTasks(state.tasks);
     setCategories(state.categories);
     setProjectRules(state.projectRules || {});
-    setProjectOrder(state.projectOrder || {});
     setInboxItems(state.inboxItems || []);
     setHistoryEpoch((n) => n + 1);
   }
@@ -2457,30 +2320,27 @@ function App() {
   }, [history, tasks, categories, selectedIds, selectedTrayIds]);
 
   function upsertTask(patch) {
-    // categoryとprojectが設定されたらplainを自動でfalseに
-    const resolved = (patch.category || patch.project) ? { plain: false, ...patch } : patch;
-    commitTasks((prev) => prev.map((task) => (task.id === resolved.id ? normalizeTask({ ...task, ...resolved }) : task)));
+    commitTasks((prev) => prev.map((task) => (task.id === patch.id ? normalizeTask({ ...task, ...patch }) : task)));
   }
 
   // atEnd: 末尾に足す（列の下の「追加…」欄から足したとき）。
   // 指定が無ければ、これまでどおり先頭に足す（上の入力欄・メモなど）。
-  function addTask({ title, category, project, parentId = null, thisWeek = false, today = false, dueDate = "", plain = false, select = false, scheduledDate = "", afterId = null, atEnd = false, silent = false, pageId = null, blockType = "task", allowEmpty = false, rowKey = null, col = 0, colWidth = null, blockText = false }) {
+  function addTask({ title, parentId = null, thisWeek = false, today = false, dueDate = "", select = false, scheduledDate = "", afterId = null, atEnd = false, silent = false, pageId = null, blockType = "task", allowEmpty = false, rowKey = null, col = 0, colWidth = null, blockText = false }) {
     const clean = blockText ? normalizeBlockText(title) : normalizeTitle(title);
     // ページ本文は空のブロックも成立する（Notion と同じ）
     if (!clean && !allowEmpty) return null;
     const parent = parentId ? taskMap.get(parentId) : null;
-    const inheritedCategory = plain ? (category || "") : (parent?.category || category || categories[0]?.key || "NOMLAB");
-    const inheritedProject = plain ? (project || "") : (parent?.project || project || "未分類");
     const newTask = normalizeTask({
       id: uid(),
       title: clean,
-      category: inheritedCategory,
-      project: inheritedProject,
+      // プロジェクトと分類はやめた。欄だけ残してあり、新しいタスクでは空のまま。
+      category: "",
+      project: "",
       status: "未着手",
       thisWeek,
       today,
       parentId,
-      plain,
+      plain: true,
       memo: parent ? `「${parent.title}」の子タスクとして追加` : "",
       dueDate,
       scheduledDate,
@@ -2502,7 +2362,7 @@ function App() {
       return atEnd ? [...prev, newTask] : [newTask, ...prev];
     });
     if (select) setSelectedTaskId(newTask.id);
-    if (!silent) setToast(parent ? "子タスクを追加：親のCategory / Projectを継承しました" : "タスクを追加しました");
+    if (!silent) setToast(parent ? "子タスクを追加しました" : "タスクを追加しました");
     return newTask;
   }
 
@@ -2543,11 +2403,6 @@ function App() {
     if (list?.length) commitTasks((prev) => [...prev, ...list]);
   }
 
-  function addQuickMemo() {
-    const task = addTask({ title: quickMemo, category: quickCategory, project: quickProject });
-    if (task) setQuickMemo("");
-  }
-
   function addInboxItem(title) {
     const clean = normalizeTitle(title);
     if (!clean) return;
@@ -2566,21 +2421,20 @@ function App() {
     setToast("未決定トレイに追加しました");
   }
 
-  function acceptInboxItem(id, category = "", project = "", patch = {}, options = {}) {
+  function acceptInboxItem(id, patch = {}, options = {}) {
     const item = inboxItems.find((entry) => entry.id === id);
     if (!item) return;
-    const isPlain = !category && !project;
     const newTask = normalizeTask({
       id: uid(),
       title: item.title,
-      category,
-      project,
+      category: "",
+      project: "",
       status: "未着手",
       thisWeek: false,
       parentId: null,
       memo: "",
       dueDate: "",
-      plain: isPlain,
+      plain: true,
       ...patch,
     });
     addTombstone(TOMBSTONE_TRAY_KEY, id);
@@ -2596,7 +2450,7 @@ function App() {
       else addSyncLog(`💾 タスク即時保存 id=${newTask.id.slice(0,8)}`);
     });
     if (options.selectAfter) setSelectedTaskId(newTask.id);
-    setToast(isPlain ? "カテゴリなしタスクとして追加しました" : `${category} / ${project} に受け入れました`);
+    setToast("タスクとして追加しました");
     return newTask;
   }
 
@@ -2653,7 +2507,7 @@ function App() {
   function toggleWeek(task) {
     const wk = weekDateKeys(new Date());
     const nextValue = !schedIsThisWeek(task, wk);
-    if (!nextValue && (task.plain || !task.category)) {
+    if (!nextValue) {
       returnTaskToTray(task);
       return;
     }
@@ -2670,7 +2524,7 @@ function App() {
   function toggleToday(task) {
     const tKey = toDateKey(new Date());
     const nextValue = !schedIsToday(task, tKey);
-    if (!nextValue && (task.plain || !task.category)) {
+    if (!nextValue) {
       returnTaskToTray(task);
       return;
     }
@@ -2708,9 +2562,8 @@ function App() {
   }
 
   function resetDemo() {
-    commitState({ tasks: SAMPLE_TASKS, categories: DEFAULT_CATEGORIES, projectRules: DEFAULT_PROJECT_RULES, projectOrder: DEFAULT_PROJECT_ORDER, inboxItems: SAMPLE_INBOX });
+    commitState((current) => ({ ...current, tasks: SAMPLE_TASKS, inboxItems: SAMPLE_INBOX }));
     setSelectedTaskId(null);
-    setSelectedProject(null);
     setToast("サンプルデータに戻しました");
   }
 
@@ -2776,7 +2629,7 @@ function App() {
 
   // 7days の行を、落とした相手の前後に差し込む。
   // その日の並びは tasks の並び順そのものなので、配列の上で動かす。
-  // 置き場所（日・親・プロジェクト）は相手に揃える。隣に入れたのに
+  // 置き場所（日・親）は相手に揃える。隣に入れたのに
   // 別の日や別の束に残ると、並べ替えたつもりが消えたように見える。
   // 本文（PJ の箱）の中の行を日へ持ってきたときは、箱に置いたまま日付だけ付ける。
   // 箱の中の子の行も同じ（親子もそのまま）。箱と 7days の両方に同じタスクが出るので、
@@ -2819,10 +2672,6 @@ function App() {
         ...pjTagPatch(moved, prev),
         parentId: target.parentId ?? null,
         scheduledDate: target.parentId ? "" : (target.scheduledDate || ""),
-        // プロジェクトのタスクは、自分のプロジェクトを保つ。無ければ相手に揃える。
-        ...(moved.category && moved.project
-          ? {}
-          : { category: target.category || "", project: target.project || "", plain: !!target.plain }),
         today: false,
         thisWeek: false,
         ...OUT_OF_PAGE,
@@ -2832,44 +2681,12 @@ function App() {
     setToast(after ? "下に差し込みました" : "上に差し込みました");
   }
 
-  function moveProjectTask(dragId, targetId, insertBefore) {
-    if (!dragId || !targetId || dragId === targetId) return;
-    const draggedTask = taskMap.get(dragId);
-    const targetTask = taskMap.get(targetId);
-    if (!draggedTask || !targetTask) return;
-    // Get all root tasks in the same project, sorted by current sortOrder
-    const projectRoots = tasks
-      .filter((t) => t.category === targetTask.category && t.project === targetTask.project && !t.parentId && !t.archived)
-      .sort((a, b) => {
-        const ao = typeof a.sortOrder === "number" ? a.sortOrder : 999999;
-        const bo = typeof b.sortOrder === "number" ? b.sortOrder : 999999;
-        if (ao !== bo) return ao - bo;
-        return a.title.localeCompare(b.title, "ja");
-      });
-    const ids = projectRoots.map((t) => t.id);
-    const from = ids.indexOf(dragId);
-    const to = ids.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    const nextIds = [...ids];
-    const [movedId] = nextIds.splice(from, 1);
-    const insertAt = insertBefore ? nextIds.indexOf(targetId) : nextIds.indexOf(targetId) + 1;
-    nextIds.splice(insertAt, 0, movedId);
-    commitTasks((prev) =>
-      prev.map((task) => {
-        const index = nextIds.indexOf(task.id);
-        return index === -1 ? task : { ...task, sortOrder: index + 1 };
-      })
-    );
-    setToast("プロジェクト内で並び替えました");
-  }
-
-
   function handleDropOnWeekly(event) {
     event.preventDefault();
     const inboxId = event.dataTransfer.getData("inbox/id") || event.dataTransfer.getData("application/x-tray-item");
     if (inboxId) {
-      acceptInboxItem(inboxId, "", "", { thisWeek: true, plain: true });
-      setToast("TRAYからWeeklyにカテゴリなしタスクとして追加しました");
+      acceptInboxItem(inboxId, { thisWeek: true });
+      setToast("TRAYからWeeklyに追加しました");
       return;
     }
 
@@ -2885,8 +2702,8 @@ function App() {
     event.stopPropagation();
     const inboxId = event.dataTransfer.getData("inbox/id") || event.dataTransfer.getData("application/x-tray-item");
     if (inboxId) {
-      acceptInboxItem(inboxId, "", "", { today: true, plain: true });
-      setToast("TRAYからTodayにカテゴリなしタスクとして追加しました。今日のカレンダーにも表示されます");
+      acceptInboxItem(inboxId, { today: true });
+      setToast("TRAYからTodayに追加しました。今日のカレンダーにも表示されます");
       return;
     }
 
@@ -2894,30 +2711,6 @@ function App() {
     if (!id) return;
     upsertTask({ id, scheduledDate: toDateKey(new Date()), today: false, thisWeek: false });
     setToast("Todayに追加しました。今日のカレンダーにも表示されます");
-  }
-
-  function handleDropOnTask(event, parent) {
-    event.preventDefault();
-    event.stopPropagation();
-    const id = event.dataTransfer.getData("task/id");
-    if (!id || id === parent.id) return;
-    const target = taskMap.get(id);
-    if (!target || parent.parentId === id) return;
-
-    const movedAcrossProject = target.category !== parent.category || target.project !== parent.project;
-    if (movedAcrossProject) {
-      upsertTask({ id, parentId: null, category: parent.category, project: parent.project });
-      setToast(`移動：${parent.category} / ${parent.project} の並列タスクにしました`);
-      return;
-    }
-
-    if (taskDepth(parent.id) >= MAX_DEPTH) { setToast("これ以上深い階層は作れません"); return; }
-    upsertTask({ id, parentId: parent.id, category: parent.category, project: parent.project });
-    setToast(`親子化：「${parent.title}」の子タスクにしました`);
-  }
-
-  function tasksForCategory(category) {
-    return filteredTasks.filter((task) => task.category === category);
   }
 
   function taskDepth(id) {
@@ -2956,7 +2749,7 @@ function App() {
         const ao = typeof a.weeklyOrder === "number" ? a.weeklyOrder : 999999;
         const bo = typeof b.weeklyOrder === "number" ? b.weeklyOrder : 999999;
         if (ao !== bo) return ao - bo;
-        return (a.category || "").localeCompare(b.category || "", "ja") || (a.project || "").localeCompare(b.project || "", "ja") || a.title.localeCompare(b.title, "ja");
+        return a.title.localeCompare(b.title, "ja");
       });
   }, [filteredTasks]);
 
@@ -2965,26 +2758,8 @@ function App() {
   // 画面に TODAY と出ているのは日付のほうなので、そちらに合わせる。
   const todayColumnTasks = useMemo(() => {
     const now = new Date();
-    const forDay = rootTasksForDay({ tasks: filteredTasks, projectRules, dateKey: todayKey, date: now, todayKey });
-    const plain = [];
-    const groups = new Set();
-    for (const t of forDay) {
-      const key = `${t.category}::${t.project}`;
-      // 繰り返しルールのあるプロジェクトは、1行ずつではなく束ごと出す（列と同じ）
-      if (t.category && t.project && projectRules?.[key]) groups.add(key);
-      else if (!t.__ghost) plain.push(t);
-    }
-    Object.entries(projectRules || {}).forEach(([key, rule]) => {
-      if (ruleMatchesWeekday(rule, now, todayKey)) groups.add(key);
-    });
-    const grouped = [];
-    groups.forEach((key) => {
-      const [cat, ...rest] = key.split("::");
-      const proj = rest.join("::");
-      grouped.push(...filteredTasks.filter((t) => !t.archived && !t.plain && !t.parentId && t.category === cat && t.project === proj));
-    });
-    return [...plain, ...grouped];
-  }, [filteredTasks, projectRules, todayKey]);
+    return rootTasksForDay({ tasks: filteredTasks, dateKey: todayKey, date: now, todayKey });
+  }, [filteredTasks, todayKey]);
 
   const todayTasks = useMemo(() => {
     return filteredTasks
@@ -2993,7 +2768,7 @@ function App() {
         const ao = typeof a.todayOrder === "number" ? a.todayOrder : 999999;
         const bo = typeof b.todayOrder === "number" ? b.todayOrder : 999999;
         if (ao !== bo) return ao - bo;
-        return (a.category || "").localeCompare(b.category || "", "ja") || (a.project || "").localeCompare(b.project || "", "ja") || a.title.localeCompare(b.title, "ja");
+        return a.title.localeCompare(b.title, "ja");
       });
   }, [filteredTasks, todayKey]);
 
@@ -3005,7 +2780,6 @@ function App() {
     setSelectMode(false);
     setSelectedIds(new Set());
     setSelectedTrayIds(new Set());
-    setShowMovePanel(false);
   }
 
   // Shift+クリックの起点。最後にひとりで選んだところから数える。
@@ -3046,14 +2820,14 @@ function App() {
 
   function bulkTrayToday() {
     const ids = [...selectedTrayIds];
-    ids.forEach((id) => acceptInboxItem(id, "", "", { today: true, plain: true }));
+    ids.forEach((id) => acceptInboxItem(id, { today: true }));
     setToast(`${ids.length}件をTodayに追加しました`);
     exitSelectMode();
   }
 
   function bulkTrayWeekly() {
     const ids = [...selectedTrayIds];
-    ids.forEach((id) => acceptInboxItem(id, "", "", { thisWeek: true, plain: true }));
+    ids.forEach((id) => acceptInboxItem(id, { thisWeek: true }));
     setToast(`${ids.length}件をWeeklyに追加しました`);
     exitSelectMode();
   }
@@ -3097,42 +2871,20 @@ function App() {
     // タスク側の子タスクは親と別に生きるものなので、そのまま残す。
     const ids = [...new Set([...selectedIds].flatMap((id) =>
       taskMap.get(id)?.pageId ? [id, ...collectDescendantIds(id)] : [id]))];
-    // プロジェクト所属タスクは Today/Weekly から外すだけ（プロジェクト側は保持）
-    // plain タスク（カテゴリなし）のみ完全削除
-    const toRemoveFromView = ids.filter((id) => taskMap.get(id)?.category);
-    const toDelete = ids.filter((id) => !taskMap.get(id)?.category);
-
-    if (toRemoveFromView.length > 0) {
-      commitTasks((prev) => prev.map((t) => toRemoveFromView.includes(t.id) ? { ...t, today: false, thisWeek: false } : t));
-    }
-    if (toDelete.length > 0) {
-      // plain タスク（今日/今週/特定日に配置済み）は TRAY に戻す、それ以外は完全削除
-      const toTray = toDelete.filter((id) => { const t = taskMap.get(id); return t && (t.today || t.thisWeek || t.scheduledDate); });
-      const toReallyDelete = toDelete.filter((id) => !toTray.includes(id));
-      toTray.forEach((id) => {
-        const t = taskMap.get(id);
-        if (t) addInboxItem(t.title);
-      });
-      const allToRemove = [...toDelete]; // tray + delete 両方タスクから消す
-      addSyncLog(`🗑 タスク一括削除 ${toReallyDelete.length}件`);
-      toReallyDelete.forEach((id) => {
-        addTombstone(TOMBSTONE_TASKS_KEY, id);
-        dbDeleteTask(id).then(() => addSyncLog(`✓ タスク DELETE完了 id=${id.slice(0,8)}`)).catch((e) => addSyncLog(`✗ タスク DELETE失敗: ${e?.message}`));
-      });
-      commitTasks((prev) => prev.filter((t) => !allToRemove.includes(t.id)));
-    }
-    const removedCount = toRemoveFromView.length;
-    const deletedCount = toDelete.length;
-    setToast(removedCount > 0 && deletedCount > 0
-      ? `${removedCount}件をビューから除外、${deletedCount}件をTRAYに戻しました`
-      : removedCount > 0 ? `${removedCount}件をTodayとWeeklyから外しました`
-      : `${deletedCount}件をTRAYに戻しました`);
-    exitSelectMode();
-  }
-
-  function bulkMoveProject(category, project) {
-    commitTasks((prev) => prev.map((t) => selectedIds.has(t.id) ? { ...t, category, project, parentId: null, plain: false } : t));
-    setToast(`${selectedIds.size}件を ${category} / ${project} に移動しました`);
+    // 今日・今週・特定の日に置いてあるものは TRAY に戻す。それ以外は消す。
+    const toTray = ids.filter((id) => { const t = taskMap.get(id); return t && (t.today || t.thisWeek || t.scheduledDate); });
+    const toReallyDelete = ids.filter((id) => !toTray.includes(id));
+    toTray.forEach((id) => {
+      const t = taskMap.get(id);
+      if (t) addInboxItem(t.title);
+    });
+    addSyncLog(`🗑 タスク一括削除 ${toReallyDelete.length}件`);
+    toReallyDelete.forEach((id) => {
+      addTombstone(TOMBSTONE_TASKS_KEY, id);
+      dbDeleteTask(id).then(() => addSyncLog(`✓ タスク DELETE完了 id=${id.slice(0,8)}`)).catch((e) => addSyncLog(`✗ タスク DELETE失敗: ${e?.message}`));
+    });
+    if (ids.length) commitTasks((prev) => prev.filter((t) => !ids.includes(t.id)));
+    setToast(`${ids.length}件をTRAYに戻しました`);
     exitSelectMode();
   }
 
@@ -3264,30 +3016,6 @@ function App() {
     }));
   }
 
-  function bulkMoveTo(category, project) {
-    const trayIds = [...selectedTrayIds];
-    const taskCount = selectedIds.size;
-    const trayCount = trayIds.length;
-    if (taskCount > 0) commitTasks((prev) => prev.map((t) => selectedIds.has(t.id) ? { ...t, category, project, parentId: null, plain: false } : t));
-    if (trayCount > 0) {
-      trayIds.forEach((id) => {
-        const item = inboxItems.find((i) => i.id === id);
-        if (!item) return;
-        const newTask = normalizeTask({ id: uid(), title: item.title, category, project, status: "未着手", parentId: null, memo: `Imported from Inbox`, dueDate: "", plain: false });
-        commitState((current) => ({
-          ...current,
-          tasks: [newTask, ...current.tasks],
-          inboxItems: (current.inboxItems || []).filter((i) => i.id !== id),
-        }));
-        addTombstone(TOMBSTONE_TRAY_KEY, id);
-        dbDeleteTrayItem(id);
-      });
-    }
-    setToast(`${taskCount + trayCount}件を ${category} / ${project} に移動しました`);
-    setShowMovePanel(false);
-    exitSelectMode();
-  }
-
   function changeZoom(val) {
     const v = Math.min(2.0, Math.max(0.5, val));
     setZoom(v);
@@ -3349,10 +3077,7 @@ function App() {
     // すぐ編集状態にし、ドラフトは空で見せる（未入力のまま確定したら削除される）
     const created = addTask({
       title: "新規タスク",
-      category: task.category || "",
-      project: task.project || "",
       parentId: task.parentId || null,
-      plain: !!task.plain,
       scheduledDate: task.scheduledDate || "",
       thisWeek: !!task.thisWeek,
       today: !!task.today,
@@ -3436,7 +3161,7 @@ function App() {
       const rowKey = task.rowKey || `row-${uid()}`;
       const base = task.rowKey ? (task.col ?? 0) : 0;
       const created = addTask({
-        title: "", allowEmpty: true, plain: true, silent: true,
+        title: "", allowEmpty: true, silent: true,
         pageId: task.pageId, blockType: "text",
         afterId: task.id,
       });
@@ -3568,7 +3293,7 @@ function App() {
       if (!addMemo(title)) return;
     } else {
       addTask({
-        title, category: "", project: "", plain: true,
+        title,
         scheduledDate: quickAddWhen === "none" ? "" : quickAddWhen,
       });
       setToast(`「${title}」を追加しました`);
@@ -3636,10 +3361,10 @@ function App() {
   // ⚙ を開いたときだけ数える（千行を毎回なめない）
   const usageLines = useMemo(
     () => (showSettingsPanel ? formatUsage(usageCounts({
-      tasks, inboxItems, categories, projectRules, customBlockTypes, panes, hiddenPanels,
+      tasks, inboxItems, projectRules, customBlockTypes, panes, hiddenPanels,
       drive: hasDrive(),
     })) : []),
-    [showSettingsPanel, tasks, inboxItems, categories, projectRules, customBlockTypes, panes, hiddenPanels],
+    [showSettingsPanel, tasks, inboxItems, projectRules, customBlockTypes, panes, hiddenPanels],
   );
   const [paneLayouts, setPaneLayouts] = useState(() => {
     try { const value = JSON.parse(localStorage.getItem("taskspace-pane-layouts-v1") || "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
@@ -4003,8 +3728,8 @@ function App() {
 
   // 日付ブロックが 7days と同じ実体を触るのに要るもの
   const dayDeps = {
-    tasks: filteredTasks, projectRules, childrenOf, toggleDone, removeTask,
-    categoryTone, setSelectedTaskId, selectedTaskId, setSelectedProject, addTask,
+    tasks: filteredTasks, childrenOf, toggleDone, removeTask,
+    setSelectedTaskId, selectedTaskId, addTask,
   };
 
   // 7days の下の自由ブロック。ページ本文と同じものを、固定の持ち主で置いている。
@@ -4065,14 +3790,14 @@ function App() {
         {viewMode === "list" && use5col && (
           <>
           {(
-            <div className={classNames("block ", (selectedTask || selectedProject) && "md:pr-[384px]")}>
-              <SevenDayView tasks={filteredTasks} projectRules={projectRules} taskMap={taskMap} childrenOf={childrenOf} upsertTask={upsertTask} removeTask={removeTask} addTask={addTask} toggleDone={toggleDone} categoryTone={categoryTone} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} setSelectedProject={setSelectedProject} />
+            <div className={classNames("block ", selectedTask && "md:pr-[384px]")}>
+              <SevenDayView tasks={filteredTasks} projectRules={projectRules} taskMap={taskMap} childrenOf={childrenOf} upsertTask={upsertTask} removeTask={removeTask} addTask={addTask} toggleDone={toggleDone} repeatTone={repeatTone} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} />
               {boardBlocks}
             </div>
           )}
           <div
             style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}
-            className={classNames("grid gap-2 items-start pb-2", (selectedTask || selectedProject) && "md:pr-[384px]")}
+            className={classNames("grid gap-2 items-start pb-2", selectedTask && "md:pr-[384px]")}
           >
             {/* TRAY column。しまってあるときは出さない（中身はそのまま） */}
             {!hiddenPanels.has("tray") && (
@@ -4120,7 +3845,7 @@ function App() {
                       key={item.id}
                       data-tray-id={item.id}
                       onClick={() => onToggleTraySelect(item.id)}
-                      onDoubleClick={() => acceptInboxItem(item.id, "", "", { plain: true }, {})}
+                      onDoubleClick={() => acceptInboxItem(item.id)}
                       className={classNames(
                         "flex items-start gap-1 rounded px-1.5 py-1 text-[12.5px] transition cursor-pointer hover:bg-white/[0.06]",
                       )}
@@ -4138,14 +3863,14 @@ function App() {
             )}
           </div>
           {/* 5列モードでもカレンダーは下に残す */}
-          <div className={classNames("block ", (selectedTask || selectedProject) && "md:pr-[384px]")}>
-            <CalendarView month={calendarMonth} setMonth={setCalendarMonth} tasks={filteredTasks} projectRules={projectRules} categoryTone={categoryTone} setSelectedTaskId={setSelectedTaskId} setSelectedProject={setSelectedProject} />
+          <div className={classNames("block ", selectedTask && "md:pr-[384px]")}>
+            <CalendarView month={calendarMonth} setMonth={setCalendarMonth} tasks={filteredTasks} projectRules={projectRules} repeatTone={repeatTone} setSelectedTaskId={setSelectedTaskId} />
           </div>
           </>
         )}
 
         {viewMode === "list" && !use5col && (
-        <div className={classNames("flex flex-col gap-2 ", (selectedTask || selectedProject) && "md:pr-[384px]")}>
+        <div className={classNames("flex flex-col gap-2 ", selectedTask && "md:pr-[384px]")}>
           {(() => {
             // Group consecutive board-type sections into a shared auto-fit grid
             const BOARD_KEYS = new Set(["tray", "today", "weekly"]);
@@ -4186,20 +3911,16 @@ function App() {
                 collapsed={collapsed}
                 setCollapsed={setCollapsed}
                 taskMap={taskMap}
-                categoryTone={categoryTone}
                 upsertTask={upsertTask}
                 removeTask={removeTask}
                 toggleDone={toggleDone}
                 toggleWeek={toggleWeek} toggleToday={toggleToday}
                 selectedTaskId={selectedTaskId}
                 setSelectedTaskId={setSelectedTaskId}
-                handleDropOnTask={handleDropOnTask}
                 handleDropOnToday={handleDropOnToday}
                 moveTodayTask={moveTodayTask}
                 acceptInboxItem={acceptInboxItem}
                 returnTaskToTray={returnTaskToTray}
-                defaultCategory={quickCategory}
-                defaultProject={quickProject}
                 addTask={addTask}
                 selectMode={selectMode}
               />
@@ -4215,14 +3936,12 @@ function App() {
                 setWeeklyFlat={setWeeklyFlat}
                 childrenOf={childrenOf}
                 taskMap={taskMap}
-                categoryTone={categoryTone}
                 upsertTask={upsertTask}
                 removeTask={removeTask}
                 toggleDone={toggleDone}
                 toggleWeek={toggleWeek} toggleToday={toggleToday}
                 selectedTaskId={selectedTaskId}
                 setSelectedTaskId={setSelectedTaskId}
-                handleDropOnTask={handleDropOnTask}
                 handleDropOnWeekly={handleDropOnWeekly}
                 moveWeeklyTask={moveWeeklyTask}
                 addTask={addTask}
@@ -4286,13 +4005,13 @@ function App() {
               const { key } = chunk;
               if (key === "7days") return (
                 <div key="7days" className={mobileView === "7days" ? "block" : show7Days ? "hidden md:block" : "hidden"}>
-                  <SevenDayView tasks={filteredTasks} projectRules={projectRules} taskMap={taskMap} childrenOf={childrenOf} upsertTask={upsertTask} removeTask={removeTask} addTask={addTask} toggleDone={toggleDone} categoryTone={categoryTone} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} setSelectedProject={setSelectedProject} />
+                  <SevenDayView tasks={filteredTasks} projectRules={projectRules} taskMap={taskMap} childrenOf={childrenOf} upsertTask={upsertTask} removeTask={removeTask} addTask={addTask} toggleDone={toggleDone} repeatTone={repeatTone} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} />
               {boardBlocks}
                 </div>
               );
               if (key === "calendar") return (
                 <div key="calendar" className={mobileView === "calendar" ? "block" : "hidden md:block"}>
-                  <CalendarView month={calendarMonth} setMonth={setCalendarMonth} tasks={filteredTasks} projectRules={projectRules} categoryTone={categoryTone} setSelectedTaskId={setSelectedTaskId} setSelectedProject={setSelectedProject} />
+                  <CalendarView month={calendarMonth} setMonth={setCalendarMonth} tasks={filteredTasks} projectRules={projectRules} repeatTone={repeatTone} setSelectedTaskId={setSelectedTaskId} />
                 </div>
               );
               return null;
@@ -4301,11 +4020,11 @@ function App() {
         </div>
         )}
 
-        <div className={classNames("", (selectedTask || selectedProject) && "md:pr-[384px]")}>
-          <ArchiveSection tasks={tasks} upsertTask={upsertTask} removeTask={removeTask} categoryTone={categoryTone} />
+        <div className={classNames("", selectedTask && "md:pr-[384px]")}>
+          <ArchiveSection tasks={tasks} upsertTask={upsertTask} removeTask={removeTask} />
         </div>
 
-        <TaskInspector task={selectedTask} taskMap={taskMap} categories={categories} projectsByCategory={projectsByCategory} upsertTask={upsertTask} removeTask={removeTask} addTask={addTask} onClose={() => setSelectedTaskId(null)} />
+        <TaskInspector task={selectedTask} taskMap={taskMap} upsertTask={upsertTask} removeTask={removeTask} addTask={addTask} onClose={() => setSelectedTaskId(null)} />
     </>
   );
 
@@ -4586,30 +4305,6 @@ function App() {
                   </div>
 
                   <div className="mb-3 border-t border-white/10 pt-3">
-                    <div className="mb-1.5 text-[11px] text-neutral-500">片付け</div>
-                    <button
-                      onClick={() => (confirmUnproject ? moveProjectTasksToTray() : setConfirmUnproject(true))}
-                      onBlur={() => setConfirmUnproject(false)}
-                      className={classNames(
-                        "mb-1 w-full rounded border px-2 py-1.5 text-left text-xs transition",
-                        confirmUnproject
-                          ? "border-amber-400/40 bg-amber-400/10 text-amber-200"
-                          : "border-white/10 bg-white/[0.03] text-neutral-400 hover:bg-white/[0.07]",
-                      )}
-                    >
-                      {confirmUnproject
-                        ? (() => {
-                            const n = tasks.filter((t) => t.category || t.project).length;
-                            return n ? `もう一度押すと実行：${n}件を TRAY へ` : "もう一度押すと実行：古い所属を消す";
-                          })()
-                        : "残っている Category / Project を消す"}
-                    </button>
-                    <div className="mb-2 text-[10px] leading-relaxed text-neutral-600">
-                      PJボードをやめる前のタスクに残っている Category / Project を外します。タスクも親子も消えません。取り消しもできます。
-                    </div>
-                  </div>
-
-                  <div className="mb-3 border-t border-white/10 pt-3">
                     <div className="mb-1.5 text-[11px] text-neutral-500">しまう／出す</div>
                     <div className="mb-1 text-[10px] leading-relaxed text-neutral-600">
                       しまっても中身は消えません。いつでも戻せます。
@@ -4882,15 +4577,12 @@ function App() {
               return (
                 <button key={dKey} onClick={() => {
                   if (selectedIds.size > 0) commitTasks((prev) => prev.map((t) => selectedIds.has(t.id) ? { ...t, scheduledDate: dKey, today: false, thisWeek: false } : t));
-                  if (selectedTrayIds.size > 0) { const ids = [...selectedTrayIds]; ids.forEach((id) => acceptInboxItem(id, "", "", { scheduledDate: dKey, plain: true })); }
+                  if (selectedTrayIds.size > 0) { const ids = [...selectedTrayIds]; ids.forEach((id) => acceptInboxItem(id, { scheduledDate: dKey })); }
                   setToast(`${selectedIds.size + selectedTrayIds.size}件を${DAY_LABELS[i]}に追加しました`);
                   exitSelectMode();
                 }} className={classNames("flex-shrink-0 rounded-md border px-2 py-1.5 text-xs transition", isToday ? "border-accent-400/40 bg-accent-500/15 text-accent-200 hover:bg-accent-500/25" : "border-white/10 bg-white/[0.05] text-neutral-200 hover:bg-white/[0.12]")}>{DAY_LABELS[i]}</button>
               );
             })}
-            <div className="relative flex-shrink-0">
-              <button onClick={() => setShowMovePanel((v) => !v)} className={classNames("rounded-md border px-2.5 py-1.5 text-xs transition", showMovePanel ? "border-accent-400/40 bg-accent-500/15 text-accent-200" : "border-white/10 bg-white/[0.05] text-neutral-200 hover:bg-white/[0.12]")}>Move…</button>
-            </div>
             {selectedIds.size > 0 && (
               <div className="flex flex-shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-1">
                 <button
@@ -4924,20 +4616,6 @@ function App() {
             }} className="flex-shrink-0 rounded-md border border-red-400/25 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-200 transition hover:bg-red-500/20">Delete</button>
             <button onClick={exitSelectMode} className="flex-shrink-0 ml-1 rounded-full border border-white/10 p-1 text-neutral-400 transition hover:bg-white/[0.07] hover:ts-text"><X className="h-3.5 w-3.5" /></button>
           </div>
-          {showMovePanel && (
-            <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[60] w-64 max-h-[60vh] overflow-y-auto rounded-xl border border-white/15 ts-surface p-1.5 shadow-2xl">
-              <div className="mb-1 px-2 text-[10px] text-neutral-600">移動先を選択</div>
-              <div className="my-1 border-t border-white/10" />
-              {categories.map((cat) => (
-                <div key={cat.key}>
-                  <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-neutral-500">{cat.label}</div>
-                  {(projectsByCategory[cat.key] || []).map((proj) => (
-                    <button key={proj} onClick={() => bulkMoveTo(cat.key, proj)} className="w-full rounded-lg px-3 py-1.5 text-left text-xs text-neutral-300 hover:bg-white/[0.07]">{proj}</button>
-                  ))}
-                </div>
-              ))}
-            </div>
-          )}
           </>
         )}
         {quickFind && (
@@ -5170,7 +4848,6 @@ function App() {
       <TodayFocus
         tasks={todayColumnTasks}
         childrenOf={childrenOf}
-        categoryTone={categoryTone}
         onClose={() => setTodayFocus(false)}
         toggleDone={toggleDone}
         addTask={addTask}
@@ -5196,7 +4873,6 @@ function App() {
       )}
       {activeDrag?.type === "tray" && <div className="max-w-xs whitespace-pre-wrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-[12.5px] font-medium ts-text shadow-2xl opacity-95">{activeDrag.title || "…"}</div>}
       {activeDrag?.type === "column" && <div className="whitespace-nowrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-xs font-semibold ts-text shadow-2xl opacity-95">{activeDrag.label || activeDrag.key}</div>}
-      {activeDrag?.type === "project" && <div className="whitespace-nowrap rounded-md border border-white/30 bg-neutral-800/95 px-2 py-1.5 text-xs font-semibold ts-text shadow-2xl opacity-95">{activeDrag.project}</div>}
     </DragOverlay>
     </DndContext>
     </TaskMapContext.Provider>
@@ -5215,7 +4891,7 @@ const TODAY_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 // 開いているあいだは画面を消させない（手が離れても暗くならない）。
 // 設定の「画面を消さない」とは別に、この画面のあいだだけ取り直す。
 // 設定を切っている人でも、ここを開いているあいだは消えてほしくない。
-function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addTask, upsertTask, removeTask, selectedTaskId, setSelectedTaskId, todayKey }) {
+function TodayFocus({ tasks, childrenOf, onClose, toggleDone, addTask, upsertTask, removeTask, selectedTaskId, setSelectedTaskId, todayKey }) {
   const [draft, setDraft] = useState("");
   const [focusEndId, setFocusEndId] = useState(null);
   const [awake, setAwake] = useState(hasWakeLock ? "waiting" : "unavailable");
@@ -5296,7 +4972,7 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
     if (!title) return;
     // 列と同じ「今日」に入れる。昔からの today 旗だけだと、
     // 7days の今日の列に出ず、足したのに見当たらないことになる。
-    addTask({ title, category: "", project: "", scheduledDate: todayKey, today: false, plain: true, select: false, atEnd: true });
+    addTask({ title, scheduledDate: todayKey, today: false, select: false, atEnd: true });
     setDraft("");
   }
 
@@ -5378,14 +5054,12 @@ function TodayFocus({ tasks, childrenOf, categoryTone, onClose, toggleDone, addT
               editScope="today"
               dayDateKey={todayKey}
               childrenOf={childrenOf}
-              categoryTone={categoryTone}
               toggleDone={toggleDone}
               upsertTask={upsertTask}
               removeTask={removeTask}
               addTask={addTask}
               setSelectedTaskId={setSelectedTaskId}
               selectedTaskId={selectedTaskId}
-              showProjectChip
               autoFocusEnd={focusEndId === task.id}
               onFocusEndDone={() => setFocusEndId(null)}
               onDeleteFocusPrev={handleDeleteFocusPrev}
@@ -5432,7 +5106,6 @@ function TodayColumn({
   collapsed,
   setCollapsed,
   taskMap,
-  categoryTone,
   upsertTask,
   removeTask,
   toggleDone,
@@ -5440,13 +5113,10 @@ function TodayColumn({
   toggleToday,
   selectedTaskId,
   setSelectedTaskId,
-  handleDropOnTask,
   handleDropOnToday,
   moveTodayTask,
   acceptInboxItem,
   returnTaskToTray,
-  defaultCategory,
-  defaultProject,
   addTask,
   wrapClass = "",
   selectMode,
@@ -5455,17 +5125,16 @@ function TodayColumn({
 }) {
   const [draft, setDraft] = useState("");
   const { setNodeRef: todayDropRef, isOver: isTodayOver } = useDroppable({ id: "today-column", data: { type: "today" } });
-  // プロジェクト側にもあるタスクはTodayから外すだけ。plainタスクはTRAYに戻す
+  // Today から外したものは TRAY に戻す
   function removeTodayTask(id) {
     const t = taskMap.get(id);
-    if (t && !t.plain && t.category) { upsertTask({ id, today: false, scheduledDate: "" }); }
-    else if (t) { returnTaskToTray(t); }
+    if (t) returnTaskToTray(t);
   }
 
   function submitDraft() {
     const title = draft.trim();
     if (!title) return;
-    addTask({ title, category: "", project: "", today: true, plain: true, select: false });
+    addTask({ title, today: true, select: false });
     setDraft("");
   }
 
@@ -5501,7 +5170,6 @@ function TodayColumn({
                   key={task.id}
                   task={task}
                   taskMap={taskMap}
-                  categoryTone={categoryTone}
                   depth={0}
                   children={[]}
                   collapsed={collapsed}
@@ -5512,7 +5180,6 @@ function TodayColumn({
                   toggleWeek={toggleWeek} toggleToday={toggleToday}
                   selectedTaskId={selectedTaskId}
                   setSelectedTaskId={setSelectedTaskId}
-                  handleDropOnTask={handleDropOnTask}
                   compact
                   selectMode={selectMode}
                 />
@@ -5536,7 +5203,6 @@ function WeeklyColumn({
   setWeeklyFlat,
   childrenOf,
   taskMap,
-  categoryTone,
   upsertTask,
   removeTask,
   toggleDone,
@@ -5544,7 +5210,6 @@ function WeeklyColumn({
   toggleToday,
   selectedTaskId,
   setSelectedTaskId,
-  handleDropOnTask,
   handleDropOnWeekly,
   moveWeeklyTask,
   addTask,
@@ -5559,14 +5224,13 @@ function WeeklyColumn({
 
   function removeWeeklyTask(id) {
     const t = taskMap.get(id);
-    if (t && !t.plain && t.category) { upsertTask({ id, thisWeek: false, scheduledDate: "" }); }
-    else if (t) { returnTaskToTray(t); }
+    if (t) returnTaskToTray(t);
   }
 
   function submitDraft() {
     const title = draft.trim();
     if (!title) return;
-    addTask({ title, category: "", project: "", thisWeek: true, plain: true, select: false });
+    addTask({ title, thisWeek: true, select: false });
     setDraft("");
   }
 
@@ -5599,7 +5263,7 @@ function WeeklyColumn({
             <button onClick={submitDraft} className="rounded border border-amber-300/25 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-200">Add</button>
           </div>
           <div className="flex flex-col gap-0.5">
-            <AnimatePresence initial={false}>{weeklyRoots.map((task) => <TaskCard key={task.id} task={task} taskMap={taskMap} categoryTone={categoryTone} depth={0} children={weeklyFlat ? [] : childrenOf(task.id).filter((child) => isThisWeekUnscheduled(child))} childrenOf={childrenOf} collapsed={collapsed} setCollapsed={setCollapsed} upsertTask={upsertTask} removeTask={removeWeeklyTask} toggleDone={toggleDone} toggleWeek={toggleWeek} toggleToday={toggleToday} selectedTaskId={selectedTaskId} setSelectedTaskId={setSelectedTaskId} handleDropOnTask={handleDropOnTask} moveWeeklyTask={moveWeeklyTask} compact selectMode={selectMode} />)}</AnimatePresence>
+            <AnimatePresence initial={false}>{weeklyRoots.map((task) => <TaskCard key={task.id} task={task} taskMap={taskMap} depth={0} children={weeklyFlat ? [] : childrenOf(task.id).filter((child) => isThisWeekUnscheduled(child))} childrenOf={childrenOf} collapsed={collapsed} setCollapsed={setCollapsed} upsertTask={upsertTask} removeTask={removeWeeklyTask} toggleDone={toggleDone} toggleWeek={toggleWeek} toggleToday={toggleToday} selectedTaskId={selectedTaskId} setSelectedTaskId={setSelectedTaskId} moveWeeklyTask={moveWeeklyTask} compact selectMode={selectMode} />)}</AnimatePresence>
             {weeklyRoots.length === 0 && <div className="rounded-md border border-dashed border-amber-200/20 p-4 text-center text-xs text-amber-100/50">今週タスクはまだありません。</div>}
           </div>
         </div>
@@ -5766,8 +5430,8 @@ function TrayItem({ item, updateInboxItem, removeInboxItem, moveInboxItem, accep
         </div>
         {!selectMode && (
           <div className="flex shrink-0 gap-1">
-            <button onClick={(e) => { e.stopPropagation(); acceptInboxItem(item.id, "", "", { scheduledDate: toDateKey(new Date()), plain: true }); }} className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] text-neutral-500 transition hover:border-cyan-300/30 hover:bg-cyan-300/15 hover:text-cyan-100">今日</button>
-            <button onClick={(e) => { e.stopPropagation(); acceptInboxItem(item.id, "", "", { thisWeek: true, plain: true }); }} className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] text-neutral-500 transition hover:border-amber-300/30 hover:bg-amber-300/15 hover:text-amber-100">週</button>
+            <button onClick={(e) => { e.stopPropagation(); acceptInboxItem(item.id, { scheduledDate: toDateKey(new Date()) }); }} className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] text-neutral-500 transition hover:border-cyan-300/30 hover:bg-cyan-300/15 hover:text-cyan-100">今日</button>
+            <button onClick={(e) => { e.stopPropagation(); acceptInboxItem(item.id, { thisWeek: true }); }} className="rounded border border-white/10 px-1.5 py-0.5 text-[9px] text-neutral-500 transition hover:border-amber-300/30 hover:bg-amber-300/15 hover:text-amber-100">週</button>
           </div>
         )}
       </div>
@@ -5776,79 +5440,6 @@ function TrayItem({ item, updateInboxItem, removeInboxItem, moveInboxItem, accep
 }
 
 // Long-press context menu component
-function LongPressMenu({ x, y, task, upsertTask, projectsByCategory, categories, onClose }) {
-  const [showProjectPicker, setShowProjectPicker] = useState(false);
-
-  useEffect(() => {
-    function handleClick() { onClose(); }
-    window.addEventListener("pointerdown", handleClick, { capture: true });
-    return () => window.removeEventListener("pointerdown", handleClick, { capture: true });
-  }, [onClose]);
-
-  return (
-    <div
-      className="fixed z-[200] min-w-[180px] rounded-xl border border-white/15 ts-surface p-1.5 shadow-2xl backdrop-blur"
-      style={{ left: Math.min(x, window.innerWidth - 196), top: Math.min(y, window.innerHeight - 300) }}
-      onPointerDown={(e) => e.stopPropagation()}
-    >
-      {(() => {
-        const tKey = toDateKey(new Date());
-        const wk = weekDateKeys(new Date());
-        const taskIsToday = schedIsToday(task, tKey);
-        const taskIsWeek = schedIsThisWeek(task, wk);
-        return (
-          <>
-            {!taskIsToday && (
-              <button
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-neutral-200 hover:bg-white/10"
-                onClick={() => { upsertTask({ id: task.id, scheduledDate: tKey, today: false, thisWeek: false }); onClose(); }}
-              >Move to Today</button>
-            )}
-            {taskIsToday && (
-              <button
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-neutral-400 hover:bg-white/10"
-                onClick={() => { upsertTask({ id: task.id, scheduledDate: "", today: false, thisWeek: false }); onClose(); }}
-              >Remove from Today</button>
-            )}
-            {!taskIsWeek && (
-              <button
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-neutral-200 hover:bg-white/10"
-                onClick={() => { upsertTask({ id: task.id, thisWeek: true, today: false, scheduledDate: "" }); onClose(); }}
-              >Move to Weekly</button>
-            )}
-            {taskIsWeek && (
-              <button
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-neutral-400 hover:bg-white/10"
-                onClick={() => { upsertTask({ id: task.id, thisWeek: false, today: false, scheduledDate: "" }); onClose(); }}
-              >Remove from Weekly</button>
-            )}
-          </>
-        );
-      })()}
-      <button
-        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-neutral-200 hover:bg-white/10"
-        onClick={() => setShowProjectPicker((v) => !v)}
-      >Move to Project…</button>
-      {showProjectPicker && (
-        <div className="mt-1 max-h-48 overflow-y-auto rounded-lg border border-white/10 bg-black/40 p-1">
-          {categories.map((cat) =>
-            (projectsByCategory[cat.key] || []).map((proj) => (
-              <button
-                key={`${cat.key}::${proj}`}
-                className="flex w-full flex-col rounded px-2 py-1.5 text-left text-[11px] hover:bg-white/10"
-                onClick={() => { upsertTask({ id: task.id, category: cat.key, project: proj, parentId: null }); onClose(); }}
-              >
-                <span className="text-neutral-400">{cat.key}</span>
-                <span className="text-neutral-200">{proj}</span>
-              </button>
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // 編集終了と同じフレームでカードへフォーカスを戻すためのフック。
 // setTimeout(0) では Enter を素早く 2 回押したとき、2 回目がフォーカス移動前に
 // 届いて取りこぼされる。
@@ -6651,8 +6242,8 @@ const HEADING_DEPTH = { heading1: 0, heading2: 1, heading3: 2 };
 // 日付ブロック。7days の1日ぶんを、そのままブロックとして置けるようにしたもの。
 // 中身は 7days と同じ実体なので、どちらで触っても同じところが変わる。
 function DayBlock({ task, upsertTask, deps }) {
-  const { tasks, projectRules, childrenOf, toggleDone, removeTask, categoryTone,
-    setSelectedTaskId, selectedTaskId, setSelectedProject, addTask } = deps || {};
+  const { tasks, childrenOf, toggleDone, removeTask,
+    setSelectedTaskId, selectedTaskId, addTask } = deps || {};
   const [draft, setDraft] = useState("");
 
   const dateKey = task.dayDate || toDateKey(new Date());
@@ -6665,8 +6256,8 @@ function DayBlock({ task, upsertTask, deps }) {
   const labelIndex = (dow + 6) % 7;        // DAY_LABELS は月はじまり
 
   const shown = useMemo(
-    () => rootTasksForDay({ tasks: tasks || [], projectRules: projectRules || {}, dateKey, date, todayKey: todayK }),
-    [tasks, projectRules, dateKey, date, todayK],
+    () => rootTasksForDay({ tasks: tasks || [], dateKey, date, todayKey: todayK }),
+    [tasks, dateKey, date, todayK],
   );
 
   function shiftDay(n) {
@@ -6693,25 +6284,20 @@ function DayBlock({ task, upsertTask, deps }) {
         isSun={dow === 0}
         stacked
         tasks={shown}
-        allTasks={tasks || []}
         childrenOf={childrenOf}
         newTitle={draft}
         setNewTitle={setDraft}
         onAdd={(title) => {
           const clean = (title ?? draft).trim();
           if (!clean) return;
-          addTask?.({ title: clean, category: "", project: "", plain: true, scheduledDate: dateKey, silent: true });
+          addTask?.({ title: clean, scheduledDate: dateKey, silent: true });
           setDraft("");
         }}
         toggleDone={toggleDone}
         upsertTask={upsertTask}
         removeTask={removeTask}
-        categoryTone={categoryTone}
         setSelectedTaskId={setSelectedTaskId}
         selectedTaskId={selectedTaskId}
-        projectRules={projectRules}
-        flatView
-        setSelectedProject={setSelectedProject}
         addTask={addTask}
       />
     </div>
@@ -6917,7 +6503,6 @@ function BlockArea({
         title: after,
         blockText: true,
         allowEmpty: true,
-        plain: true,
         pageId: task.pageId,
         parentId: task.parentId || null,
         // 見出しの類と列の頭は、改行したら中身（ふつうのテキスト）になる
@@ -6988,7 +6573,6 @@ function BlockArea({
       const created = addTask({
         title: title || task.title || "",
         allowEmpty: true,
-        plain: true,
         pageId: task.pageId,
         parentId: task.parentId || null,
         blockType: task.blockType || "task",
@@ -7084,7 +6668,7 @@ function BlockArea({
     const last = blocks[blocks.length - 1];
     if (last && !last.title.trim()) return; // 末尾が空なら増やさない
 
-    const created = addTask({ title: "", allowEmpty: true, plain: true, pageId, silent: true, afterId: last?.id });
+    const created = addTask({ title: "", allowEmpty: true, pageId, silent: true, afterId: last?.id });
     if (created) markForEdit?.(created.id);
   }
 
@@ -8212,31 +7796,25 @@ function focusEnd(el) {
   el.setSelectionRange(len, len);
 }
 
-function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], childrenOf, depth, collapsed, setCollapsed, upsertTask, removeTask, toggleDone, toggleWeek, toggleToday, selectedTaskId, setSelectedTaskId, handleDropOnTask, moveWeeklyTask, compact = false, projectsByCategory, categories, selectMode = false }) {
+function TaskCard({ task, listNumber, taskMap, children = [], childrenOf, depth, collapsed, setCollapsed, upsertTask, removeTask, toggleDone, toggleWeek, toggleToday, selectedTaskId, setSelectedTaskId, moveWeeklyTask, compact = false, selectMode = false }) {
   const hasChildren = children.length > 0;
   // 自前のたたみ方と、トグルブロックの開閉。どちらで閉じても子は隠す。
   const folded = useFolded(task);
   const isCollapsed = collapsed[task.id] || folded;
   const selected = selectedTaskId === task.id;
   const parent = task.parentId && taskMap ? taskMap.get(task.parentId) : null;
-  const [contextMenu, setContextMenu] = useState(null); // { x, y }
   const longPressTimer = useRef(null);
   const longPressActive = useRef(false);
 
-  // Today/Weekly の縮小カードは並べ替え先を区別する必要があるので drop type を変える
-  const dropType = compact
-    ? (schedIsToday(task, toDateKey(new Date())) ? "task-in-today" : "task-in-weekly")
-    : "task";
+  // Today と Weekly で並べ替え先を区別する
+  const dropType = schedIsToday(task, toDateKey(new Date())) ? "task-in-today" : "task-in-weekly";
 
 
   function handlePointerDown(e) {
     if (e.pointerType !== "touch") return;
-    const x = e.clientX;
-    const y = e.clientY;
     longPressActive.current = false;
     longPressTimer.current = setTimeout(() => {
       longPressActive.current = true;
-      setContextMenu({ x, y });
     }, 600);
     // dnd-kit の dragStart からキャンセルできるよう登録
     window.__taskspaceLongPressCancel = () => {
@@ -8252,24 +7830,13 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
 
   return (
     <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.14 }} className="flex flex-col gap-0.5" style={{ marginLeft: depth ? Math.min(depth * 14, 32) : 0 }}>
-      {contextMenu && projectsByCategory && categories && (
-        <LongPressMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          task={task}
-          upsertTask={upsertTask}
-          projectsByCategory={projectsByCategory}
-          categories={categories}
-          onClose={() => setContextMenu(null)}
-        />
-      )}
       <TaskBlock
         task={task}
         listNumber={listNumber}
         dragId={`task-${task.id}`}
-        dragData={{ type: "task", id: task.id, category: task.category, project: task.project, parentId: task.parentId }}
+        dragData={{ type: "task", id: task.id, parentId: task.parentId }}
         dropId={`task-drop-${task.id}`}
-        dropData={{ type: dropType, id: task.id, category: task.category, project: task.project }}
+        dropData={{ type: dropType, id: task.id }}
         dragDisabled={selectMode}
         upsertTask={upsertTask}
         removeTask={removeTask}
@@ -8286,7 +7853,7 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
             else patchOnly();
           } else if (depth < 3) {
             const siblings = [...taskMap.values()]
-              .filter((t) => !t.archived && t.parentId === (task.parentId ?? null) && t.category === task.category && t.project === task.project)
+              .filter((t) => !t.archived && t.parentId === (task.parentId ?? null))
               .sort((x, y) => {
                 const xo = typeof x.sortOrder === "number" ? x.sortOrder : 999999;
                 const yo = typeof y.sortOrder === "number" ? y.sortOrder : 999999;
@@ -8346,17 +7913,9 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
         )}
         meta={() => (
           <>
-            {compact && (
+            {compact && task.dueDate && (
               <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9px] text-neutral-500">
-                {task.category || task.project ? (
-                  <>
-                    <span>{task.category || NO_CATEGORY_LABEL}</span>
-                    {task.project && <><span>/</span><span>{task.project}</span></>}
-                  </>
-                ) : (
-                  <span>{NO_CATEGORY_LABEL}</span>
-                )}
-                {task.dueDate && <span>・〆{task.dueDate.slice(5).replace("-", "/")}</span>}
+                <span>〆{task.dueDate.slice(5).replace("-", "/")}</span>
               </div>
             )}
           </>
@@ -8373,7 +7932,6 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
               taskMap={taskMap}
               children={childrenOf ? childrenOf(child.id) : []}
               childrenOf={childrenOf}
-              categoryTone={categoryTone}
               depth={depth + 1}
               collapsed={collapsed}
               setCollapsed={setCollapsed}
@@ -8383,11 +7941,8 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
               toggleWeek={toggleWeek} toggleToday={toggleToday}
               selectedTaskId={selectedTaskId}
               setSelectedTaskId={setSelectedTaskId}
-              handleDropOnTask={handleDropOnTask}
               compact={compact}
               moveWeeklyTask={moveWeeklyTask}
-              projectsByCategory={projectsByCategory}
-              categories={categories}
               selectMode={selectMode}
             />
           ))}
@@ -8397,7 +7952,7 @@ function TaskCard({ task, listNumber, taskMap, categoryTone, children = [], chil
   );
 }
 
-function ArchiveSection({ tasks, upsertTask, removeTask, categoryTone }) {
+function ArchiveSection({ tasks, upsertTask, removeTask }) {
   const [open, setOpen] = useState(false);
   const archivedTasks = tasks.filter((t) => t.archived);
 
@@ -8422,15 +7977,10 @@ function ArchiveSection({ tasks, upsertTask, removeTask, categoryTone }) {
             <div className="rounded-md border border-dashed border-violet-200/15 p-4 text-center text-xs text-violet-100/40">アーカイブは空です</div>
           ) : (
             archivedTasks.map((task) => {
-              const tone = categoryTone(task.category);
               return (
                 <div key={task.id} className="flex items-center gap-2 rounded px-2 py-1.5 text-xs text-neutral-400 hover:bg-white/[0.03]">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent-500/50" />
                   <span className="min-w-0 flex-1 truncate line-through opacity-50">{task.title}</span>
-                  {task.category && (
-                    <span className={classNames("shrink-0 rounded border px-1.5 py-0.5 text-[10px]", tone.tag)}>{task.category}</span>
-                  )}
-                  {task.project && <span className="shrink-0 text-[10px] text-neutral-600">{task.project}</span>}
                   <button
                     onClick={() => unarchive(task.id)}
                     className="shrink-0 rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500 hover:bg-white/[0.07] hover:text-neutral-300"
@@ -8472,8 +8022,7 @@ function pjTagOfTask(task, taskIndex) {
 
 // 名前のすぐ後ろに並べる札。
 //   もといた PJ の箱の札 … 見出しの色
-//   プロジェクトの札     … カテゴリの色
-function TaskChips({ pjTag, project, tone, big = false, spaced = true }) {
+function TaskChips({ pjTag, big = false, spaced = true }) {
   const base = classNames(
     "inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 align-middle font-medium leading-none",
     spaced && "ml-1.5",
@@ -8491,24 +8040,18 @@ function TaskChips({ pjTag, project, tone, big = false, spaced = true }) {
           {pjTag.label}
         </span>
       )}
-      {project && (
-        <span data-project-chip={project} className={classNames(base, tone?.panel, tone?.accent)}>
-          {project}
-        </span>
-      )}
     </>
   );
 }
 
-function SpanBar({ bar, span, leftRound, rightRound, tone, chipTone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
+function SpanBar({ bar, span, leftRound, rightRound, tone, dayKeys, colOffset, cols, onChange, onDone, onMoveToDay, onRename }) {
   // 締め切りの帯（タスク）は、日の列の行と同じく名前の後ろに札を出す
   const taskIndex = React.useContext(TaskMapContext);
   const barTask = bar.kind === "due" && bar.taskId ? taskIndex?.byId?.get(bar.taskId) : null;
   const barPjTag = pjTagOfTask(barTask, taskIndex);
-  const barProject = barTask?.project || "";
   const ref = useRef(null);
   const editable = bar.kind === "due" && !!bar.taskId && !!onChange;
-  // 名前を押したら、その場で書き換えられる（締め切りの帯だけ。繰り返しの帯はプロジェクトの名前）
+  // 名前を押したら、その場で書き換えられる（締め切りの帯だけ。繰り返しの帯は決まりの名前）
   const canRename = bar.kind === "due" && !!bar.taskId && !!onRename;
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(bar.label);
@@ -8645,9 +8188,9 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, chipTone, dayKeys, co
           {bar.label}
         </span>
       )}
-      {!renaming && (barPjTag || barProject) && (
+      {!renaming && barPjTag && (
         <span data-span-chips className="flex shrink-0 items-center gap-1">
-          <TaskChips pjTag={barPjTag} project={barProject} tone={chipTone} spaced={false} />
+          <TaskChips pjTag={barPjTag} spaced={false} />
         </span>
       )}
       {bar.kind === "due" && (
@@ -8689,7 +8232,7 @@ function SpanBar({ bar, span, leftRound, rightRound, tone, chipTone, dayKeys, co
   );
 }
 
-function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, removeTask, addTask, toggleDone, categoryTone, setSelectedTaskId, selectedTaskId, setSelectedProject }) {
+function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, removeTask, addTask, toggleDone, repeatTone, setSelectedTaskId, selectedTaskId }) {
   const todayKey = toDateKey(new Date());
   const [weekOffset, setWeekOffset] = useState(0);
   const [newTitles, setNewTitles] = useState({});
@@ -8701,7 +8244,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
   }, [weekOffset]);
 
   function tasksForDay(dateKey, date) {
-    return rootTasksForDay({ tasks, projectRules, dateKey, date, todayKey });
+    return rootTasksForDay({ tasks, dateKey, date, todayKey });
   }
 
   function handleAdd(dateKey, titleArg) {
@@ -8709,13 +8252,12 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     if (!title) return null;
     // addTask は App 側の commitTasks を内包しているので、scheduledDate を含むタスクを渡す
     // 下の「追加…」欄から足すので、その日のいちばん下に入れる
-    const created = addTask({ title, category: "", project: "", scheduledDate: dateKey, plain: true, today: false, thisWeek: false, atEnd: true });
+    const created = addTask({ title, scheduledDate: dateKey, today: false, thisWeek: false, atEnd: true });
     setNewTitles((prev) => ({ ...prev, [dateKey]: "" }));
     return created;
   }
 
   const [forceHorizontal, setForceHorizontal] = useState(false);
-  const [flatView, setFlatView] = useState(false);
   // 何列ずつ並べるかは、画面ではなく「この枠の幅」で決める
   const [weekRef, weekWidth] = useOwnWidth();
   const colsPerRow = weekWidth === 0 ? 6
@@ -8778,7 +8320,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
         const isOverdue = !isDone && t.dueDate < todayKey;
         const extendsLeft = !!(t.scheduledDate && t.scheduledDate < wStart);
         const extendsRight = t.dueDate > wEnd;
-        return { kind: "due", id: `${t.id}-${wStart}`, taskId: t.id, isDone, label: t.title, category: t.category || "", startCol, endCol, isOverdue, extendsLeft, extendsRight, dueDate: t.dueDate };
+        return { kind: "due", id: `${t.id}-${wStart}`, taskId: t.id, isDone, label: t.title, colorKey: "", startCol, endCol, isOverdue, extendsLeft, extendsRight, dueDate: t.dueDate };
       })
       .filter((b) => b.endCol >= b.startCol);
     const ruleBars = [];
@@ -8787,7 +8329,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
         if (!rule || rule.recurrence === "none" || !rule.showRepeatBar) return;
         if (rule.recurrenceEnd && wStart > rule.recurrenceEnd) return;
         if (rule.recurrenceStart && wEnd < rule.recurrenceStart) return;
-        const { category, project } = (() => { const [cat, ...rest] = ruleKey.split("::"); return { category: cat, project: rest.join("::") }; })();
+        const { colorKey, name } = repeatInfoFromKey(ruleKey);
         const isRangeBar = rule.recurrence === "monthlyDateRange" || (rule.recurrence === "monthlyDate" && rule.recurrenceDateTo != null);
         if (isRangeBar) {
           const from = rule.recurrence === "monthlyDateRange" ? Number(rule.recurrenceDateFrom ?? 1) : Number(rule.recurrenceDate ?? 1);
@@ -8803,13 +8345,13 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
           if (matchingKeys.length === 0) return;
           const startCol = toCol(matchingKeys[0]);
           const endCol = toCol(matchingKeys[matchingKeys.length - 1]);
-          ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${wStart}`, label: project, category, startCol, endCol, rangeEndDay: to, extendsLeft: startCol === 0 && matchingKeys[0] === wKeys[0], extendsRight: endCol === 5 && matchingKeys[matchingKeys.length - 1] === wKeys[5] && to !== wDays[Math.min(5, wDays.length - 1)].getDate() });
+          ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${wStart}`, label: name, colorKey, startCol, endCol, rangeEndDay: to, extendsLeft: startCol === 0 && matchingKeys[0] === wKeys[0], extendsRight: endCol === 5 && matchingKeys[matchingKeys.length - 1] === wKeys[5] && to !== wDays[Math.min(5, wDays.length - 1)].getDate() });
         } else {
           wDays.forEach((d, i) => {
             const key = toDateKey(d);
             if (!ruleMatchesWeekday(rule, d, key)) return;
             const col = Math.min(i, 5);
-            ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${key}`, label: project, category, startCol: col, endCol: col, extendsLeft: false, extendsRight: false });
+            ruleBars.push({ kind: "repeat", id: `rule-${ruleKey}-${key}`, label: name, colorKey, startCol: col, endCol: col, extendsLeft: false, extendsRight: false });
           });
         }
       });
@@ -8829,8 +8371,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
             span={bar.endCol - bar.startCol + 1}
             leftRound={bar.extendsLeft}
             rightRound={bar.extendsRight}
-            tone={categoryTone(bar.category).tag}
-            chipTone={categoryTone(bar.category)}
+            tone={repeatTone(bar.colorKey).tag}
             dayKeys={dayKeys}
             colOffset={0}
             cols={6}
@@ -8850,13 +8391,20 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
     return {
       key: dateKey, dateKey, label: DAY_LABELS[i], date,
       isToday: dateKey === todayKey, isSat: i === 5, isSun: i === 6, stacked,
-      tasks: rootTasksForDay({ tasks, projectRules, dateKey, date, todayKey }),
-      allTasks: tasks,
+      tasks: rootTasksForDay({ tasks, dateKey, date, todayKey }),
+      // その日に当たる「繰り返しの予定」。時刻の決まっているものは後ろに、時刻順で。
+      repeats: Object.entries(projectRules || {})
+        .filter(([, rule]) => ruleMatchesWeekday(rule, date, dateKey))
+        .map(([ruleKey, rule]) => {
+          const { colorKey, name } = repeatInfoFromKey(ruleKey);
+          return { key: ruleKey, name: name || colorKey, tone: repeatTone(colorKey), time: rule.recurrenceTime || "" };
+        })
+        .sort((x, y) => (x.time < y.time ? -1 : x.time > y.time ? 1 : 0)),
       childrenOf,
       newTitle: newTitles[dateKey] || "",
       setNewTitle: (v) => setNewTitles((prev) => ({ ...prev, [dateKey]: v })),
       onAdd: (title) => handleAdd(dateKey, title),
-      toggleDone, upsertTask, removeTask, categoryTone, setSelectedTaskId, selectedTaskId, projectRules, flatView, setSelectedProject, addTask,
+      toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, addTask,
     };
   };
 
@@ -8917,18 +8465,6 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
           >
             1m
           </button>
-          <button
-            onClick={() => setFlatView((v) => !v)}
-            title="フラット表示（タスク名＋プロジェクトチップ）"
-            className={classNames(
-              "rounded border px-2 py-1 text-[11px] font-medium transition",
-              flatView
-                ? "border-rose-400/40 bg-rose-400/10 text-rose-300"
-                : "border-white/10 text-neutral-500 hover:bg-white/10 hover:text-neutral-300"
-            )}
-          >
-            flat
-          </button>
         </div>
       </div>
 
@@ -8983,8 +8519,7 @@ function SevenDayView({ tasks, projectRules, taskMap, childrenOf, upsertTask, re
                   span={bar.adjEnd - bar.adjStart + 1}
                   leftRound={bar.extendsLeft || bar.sliceExtendsLeft}
                   rightRound={bar.extendsRight || bar.sliceExtendsRight}
-                  tone={categoryTone(bar.category).tag}
-                  chipTone={categoryTone(bar.category)}
+                  tone={repeatTone(bar.colorKey).tag}
                   dayKeys={dayKeys}
                   colOffset={groupStart}
                   cols={groupSize}
@@ -9140,8 +8675,7 @@ function TrayTask({ task, listNumber, depth = 0, toggleDone, upsertTask, removeT
 // 7days の行。today の画面も同じものを使う。操作をそこだけ作り直すと、
 // 編集・追加・種別の変更といった「タスクビューでできること」がすぐ食い違う。
 // big は大きく出すとき、idPrefix と editScope は同じ行が二画面に出るとき用。
-function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf, categoryTone, toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, onIndent, onOutdent, dayDateKey, autoFocusEnd, onFocusEndDone, onDeleteFocusPrev, showProjectChip, addTask, siblings = [], idx = 0, big = false, idPrefix = "daytask", editScope = "main" }) {
-  const tone = categoryTone(task.category);
+function DayTask({ task, listNumber, depth = 0, childrenOf, toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, onIndent, onOutdent, dayDateKey, autoFocusEnd, onFocusEndDone, onDeleteFocusPrev, addTask, siblings = [], idx = 0, big = false, idPrefix = "daytask", editScope = "main" }) {
   const isDone = task.status === "完了";
   const children = childrenOf?.(task.id) || [];
   // トグルにして閉じているあいだは、ぶら下がりを隠す
@@ -9150,14 +8684,13 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   // 名前の後ろに出す札
   const taskIndex = React.useContext(TaskMapContext);
   const pjTag = pjTagOfTask(task, taskIndex);
-  const showProject = !!task.project && !hideProject && (showProjectChip || depth === 0);
 
   // 本文と同じ操作感にするぶん、ブロックの操作も同じだけ用意する。
   // 渡し忘れると、Enter も行頭 Backspace も黙って何も起きない。
   const enterBlock = (t, before, after = "") => {
     upsertTask?.({ id: t.id, title: normalizeBlockText(before ?? t.title) });
     const made = addTask?.({
-      title: after, blockText: true, allowEmpty: true, plain: true,
+      title: after, blockText: true, allowEmpty: true,
       scheduledDate: dayDateKey || "", parentId: t.parentId || null,
       afterId: t.id, silent: true,
     });
@@ -9189,7 +8722,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         dragId={`${idPrefix}-${task.id}`}
         dragData={{ type: "task", id: task.id }}
         dropId={`${idPrefix}-drop-${task.id}`}
-        // 別タスクをこのタスクに重ねると親子化する（プロジェクトにも反映）
+        // 別タスクをこのタスクに重ねると親子化する
         dropData={{ type: "task-in-day", id: task.id }}
         upsertTask={upsertTask}
         removeTask={removeTask}
@@ -9234,7 +8767,7 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         titleClassName={(b) => classNames(
           "ts-row-text break-words [overflow-wrap:anywhere] font-medium ts-text",
           // 名前のすぐ後ろに札を並べるため、行の中に流す
-          (task.project || pjTag) && "inline",
+          pjTag && "inline",
           big ? "text-[18px] leading-[1.25] sm:text-[22px]" : "text-[12.5px] leading-[1.35]",
           "cursor-pointer",
           isDone && "line-through opacity-40",
@@ -9253,9 +8786,8 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
         )}
         // 名前のすぐ後ろに札を並べる。
         //   もといた PJ の箱の札 … 見出しの色（箱から 7days へ持ってきたもの）
-        //   プロジェクトの札     … カテゴリの色（プロジェクトの束の中では見出しと同じなので出さない）
         titleExtra={() => (
-          <TaskChips pjTag={pjTag} project={showProject ? task.project : ""} tone={tone} big={big} />
+          <TaskChips pjTag={pjTag} big={big} />
         )}
       />
       {!folded && children.map((child, i) => (
@@ -9272,7 +8804,6 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
           editScope={editScope}
           dayDateKey={dayDateKey}
           childrenOf={childrenOf}
-          categoryTone={categoryTone}
           toggleDone={toggleDone}
           upsertTask={upsertTask}
           removeTask={removeTask}
@@ -9293,91 +8824,33 @@ function DayTask({ task, listNumber, depth = 0, hideProject = false, childrenOf,
   );
 }
 
-function DayProjectGroup({ g, tone, collapsed, onToggle, childrenOf, categoryTone, toggleDone, upsertTask, setSelectedTaskId, selectedTaskId, dateKey, onIndent, onOutdent, focusEndId, onFocusEndDone, onDeleteFocusPrev, onOpenInspector, addTask }) {
-  const { setNodeRef, isOver } = useDroppable({
-    id: `day-proj-drop-${dateKey}-${g.key}`,
-    data: { type: "project", category: g.category, project: g.project },
-  });
+// その日に当たる「繰り返しの予定」。名前を出すだけで、中身は持たない。
+function RepeatEntry({ entry }) {
   return (
-    <div ref={setNodeRef} className={classNames("rounded-md border px-1 py-0.5 transition", tone.panel, isOver && "ring-1 ring-inset ring-white/30 brightness-110")}>
-      <div className="flex w-full items-center gap-1 px-0.5 py-0.5">
-        <button onClick={onToggle} className="shrink-0 text-neutral-500 hover:text-neutral-300">
-          {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-        </button>
-        <button onClick={onOpenInspector} className={classNames("min-w-0 flex-1 truncate text-left text-[10px] font-semibold hover:underline", tone.accent)}>
-          {g.project || g.category}
-        </button>
-        {g.items.some((t) => t.__ghost) && <span className="shrink-0 text-[9px] text-neutral-400">↺</span>}
-        <span className="shrink-0 text-[9px] text-neutral-500">{g.items.length}</span>
-      </div>
-      {!collapsed && (
-        <div className="flex flex-col gap-0.5">
-          {g.items.map((task, i) => (
-            <DayTask key={task.id} listNumber={numberedIndex(g.items, i)} task={task} addTask={addTask} siblings={g.items} idx={i} hideProject childrenOf={childrenOf} categoryTone={categoryTone} toggleDone={toggleDone} upsertTask={upsertTask} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} dayDateKey={dateKey} onIndent={() => onIndent(task.id)} onOutdent={() => onOutdent(task.id)} autoFocusEnd={focusEndId === task.id} onFocusEndDone={onFocusEndDone} onDeleteFocusPrev={onDeleteFocusPrev} />
-          ))}
-        </div>
-      )}
+    <div
+      data-repeat-entry={entry.name}
+      title="繰り返しの予定"
+      className={classNames("flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-semibold", entry.tone.panel, entry.tone.accent)}
+    >
+      <span className="shrink-0 opacity-70">↺</span>
+      <span className="min-w-0 flex-1 truncate">{entry.name}</span>
     </div>
   );
 }
 
 // zoneKey: 同じ日を2か所（7days とブロック）に出すので、置き場の名札を分ける。
-function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = false, tasks, allTasks, childrenOf, newTitle, setNewTitle, onAdd, toggleDone, upsertTask, removeTask, categoryTone, setSelectedTaskId, selectedTaskId, projectRules, flatView, setSelectedProject, zoneKey = "week", addTask }) {
+function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = false, tasks, repeats = [], childrenOf, newTitle, setNewTitle, onAdd, toggleDone, upsertTask, removeTask, setSelectedTaskId, selectedTaskId, zoneKey = "week", addTask }) {
   const { setNodeRef, isOver } = useDroppable({ id: `day-col-${zoneKey}-${dateKey}`, data: { type: "day-column", date: dateKey, label } });
   // 日付のところに落とすと「終日」の帯になる。列の中に落とすのとは別の置き場。
   const { setNodeRef: headRef, isOver: headOver } = useDroppable({
     id: `day-head-${zoneKey}-${dateKey}`, data: { type: "day-header", date: dateKey, label },
   });
-  const [collapsedProj, setCollapsedProj] = useState({});
   const [focusEndId, setFocusEndId] = useState(null);
   const addInputRef = useRef(null);
 
 
-  // プロジェクト所属タスクはプロジェクトごとにまとめ、それ以外(plain)はフラット表示
-  const pgMap = new Map();
-  const plainTasks = [];
-  for (const t of tasks) {
-    const key = `${t.category}::${t.project}`;
-    // 繰り返しルールに登録されているプロジェクトのみグループ化
-    if (t.category && t.project && projectRules?.[key]) {
-      if (!pgMap.has(key)) {
-        pgMap.set(key, { key, category: t.category, project: t.project, items: [] });
-      }
-    } else {
-      plainTasks.push(t);
-    }
-  }
-  // 繰り返しルールがマッチする日に、実タスクがあるプロジェクトのグループを確保
-  const src = allTasks || tasks;
-  if (projectRules && date) {
-    Object.entries(projectRules).forEach(([ruleKey, rule]) => {
-      if (pgMap.has(ruleKey)) return;
-      if (!ruleMatchesWeekday(rule, date, dateKey)) return;
-      const [cat, ...rest] = ruleKey.split("::");
-      const proj = rest.join("::");
-      pgMap.set(ruleKey, { key: ruleKey, category: cat, project: proj, items: [] });
-    });
-  }
-  // プロジェクトグループのタスク一覧はallTasksから全件引く（PJボードと同じ表示）
-  pgMap.forEach((g) => {
-    g.items = src.filter((t) => !t.archived && !t.plain && !t.parentId && t.category === g.category && t.project === g.project);
-  });
-  // 並び順: 時刻未設定プロジェクト → 時刻設定プロジェクト（時刻昇順）
-  const projectGroups = [...pgMap.values()].sort((a, b) => {
-    const ta = projectRules?.[a.key]?.recurrenceTime || "";
-    const tb = projectRules?.[b.key]?.recurrenceTime || "";
-    // 未設定("")は先頭、設定ありは後ろに（時刻昇順）
-    if (!ta && !tb) return 0;
-    if (!ta) return -1;
-    if (!tb) return 1;
-    return ta < tb ? -1 : ta > tb ? 1 : 0;
-  });
-
-  // Tab/Shift+Tab 用: 表示順のルートタスク一覧（plain → projectGroups の順）
-  const allProjectTasks = (allTasks || []).filter((t) => !t.archived && !t.plain && !t.parentId);
-  const flatRoots = flatView
-    ? [...plainTasks, ...allProjectTasks]
-    : [...plainTasks, ...projectGroups.flatMap((g) => g.items)];
+  // Tab/Shift+Tab 用: 表示順のルートタスク一覧
+  const flatRoots = tasks;
 
   // 行き先を決められたかを返す。ここに載っているのはルートだけなので、
   // 子の行は呼び出し側（画面の並びの1つ上＝親）に任せる。
@@ -9439,42 +8912,10 @@ function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = fals
 
       {/* タスク一覧 */}
       <div className="flex flex-col gap-1">
-        {flatView ? (
-          // Bモード: フラット表示（全タスク＋プロジェクトチップ）
-          flatRoots.map((task, i) => (
-            <DayTask key={task.id} listNumber={numberedIndex(flatRoots, i)} task={task} addTask={addTask} siblings={flatRoots} idx={i} childrenOf={childrenOf} categoryTone={categoryTone} toggleDone={toggleDone} upsertTask={upsertTask} removeTask={removeTask} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} dayDateKey={dateKey} onIndent={() => makeIndent(task.id)} onOutdent={() => makeOutdent(task.id)} autoFocusEnd={focusEndId === task.id} onFocusEndDone={() => setFocusEndId(null)} onDeleteFocusPrev={handleDeleteFocusPrev} showProjectChip />
-          ))
-        ) : (
-          // Aモード: プロジェクトグループヘッダーあり（現状）
-          <>
-            {plainTasks.map((task, i) => (
-              <DayTask key={task.id} listNumber={numberedIndex(plainTasks, i)} task={task} addTask={addTask} siblings={plainTasks} idx={i} childrenOf={childrenOf} categoryTone={categoryTone} toggleDone={toggleDone} upsertTask={upsertTask} removeTask={removeTask} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} dayDateKey={dateKey} onIndent={() => makeIndent(task.id)} onOutdent={() => makeOutdent(task.id)} autoFocusEnd={focusEndId === task.id} onFocusEndDone={() => setFocusEndId(null)} onDeleteFocusPrev={handleDeleteFocusPrev} />
-            ))}
-            {projectGroups.map((g) => (
-              <DayProjectGroup
-                addTask={addTask}
-                key={g.key}
-                g={g}
-                tone={categoryTone(g.category)}
-                collapsed={!!collapsedProj[g.key]}
-                onToggle={() => setCollapsedProj((p) => ({ ...p, [g.key]: !p[g.key] }))}
-                childrenOf={childrenOf}
-                categoryTone={categoryTone}
-                toggleDone={toggleDone}
-                upsertTask={upsertTask}
-                setSelectedTaskId={setSelectedTaskId}
-                selectedTaskId={selectedTaskId}
-                dateKey={dateKey}
-                onIndent={makeIndent}
-                onOutdent={makeOutdent}
-                focusEndId={focusEndId}
-                onFocusEndDone={() => setFocusEndId(null)}
-                onDeleteFocusPrev={handleDeleteFocusPrev}
-                onOpenInspector={setSelectedProject ? () => setSelectedProject({ category: g.category, project: g.project }) : undefined}
-              />
-            ))}
-          </>
-        )}
+        {flatRoots.map((task, i) => (
+          <DayTask key={task.id} listNumber={numberedIndex(flatRoots, i)} task={task} addTask={addTask} siblings={flatRoots} idx={i} childrenOf={childrenOf} toggleDone={toggleDone} upsertTask={upsertTask} removeTask={removeTask} setSelectedTaskId={setSelectedTaskId} selectedTaskId={selectedTaskId} dayDateKey={dateKey} onIndent={() => makeIndent(task.id)} onOutdent={() => makeOutdent(task.id)} autoFocusEnd={focusEndId === task.id} onFocusEndDone={() => setFocusEndId(null)} onDeleteFocusPrev={handleDeleteFocusPrev} />
+        ))}
+        {repeats.map((entry) => <RepeatEntry key={entry.key} entry={entry} />)}
       </div>
 
       {/* 追加入力（最後のタスクのすぐ下） */}
@@ -9495,7 +8936,7 @@ function DayColumn({ dateKey, label, date, isToday, isSat, isSun, stacked = fals
   );
 }
 
-function CalendarView({ month, setMonth, tasks, projectRules, categoryTone, setSelectedTaskId, setSelectedProject }) {
+function CalendarView({ month, setMonth, tasks, projectRules, repeatTone, setSelectedTaskId }) {
   const [open, setOpen] = useState(true);
   const first = new Date(month.getFullYear(), month.getMonth(), 1);
   const start = new Date(first);
@@ -9521,25 +8962,9 @@ function CalendarView({ month, setMonth, tasks, projectRules, categoryTone, setS
         }
       });
       Object.entries(projectRules || {}).forEach(([ruleKey, rule]) => {
-        const info = projectLabelFromKey(ruleKey);
-        const ruleMatch = matchesProjectRule(rule, date);
-        if (ruleMatch) {
-          const projectTasks = tasks
-            .filter((task) => task.category === info.category && task.project === info.project)
-            .sort((a, b) => {
-              if (!a.parentId && b.parentId) return -1;
-              if (a.parentId && !b.parentId) return 1;
-              return a.title.localeCompare(b.title, "ja");
-            });
-          map[key].push({
-            type: "project",
-            id: `project-${ruleKey}-${key}`,
-            category: info.category,
-            project: info.project,
-            title: info.project,
-            tasks: projectTasks,
-          });
-        }
+        if (!matchesProjectRule(rule, date)) return;
+        const { colorKey, name } = repeatInfoFromKey(ruleKey);
+        map[key].push({ type: "repeat", id: `repeat-${ruleKey}-${key}`, colorKey, title: name || colorKey });
       });
     });
     return map;
@@ -9585,34 +9010,20 @@ function CalendarView({ month, setMonth, tasks, projectRules, categoryTone, setS
               </div>
               <div className="flex flex-col gap-1">
                 {list.map((item) => (
-                  item.type === "project" ? (
-                    <div key={item.id} className={classNames("rounded border p-1 text-[10px]", categoryTone(item.category).tag)}>
-                      <button
-                        onClick={() => {
-                          setSelectedTaskId(null);
-                          setSelectedProject({ category: item.category, project: item.project });
-                        }}
-                        className="block w-full whitespace-normal break-words text-left font-semibold leading-snug"
-                      >
-                        ↺ {item.title}
-                      </button>
-                      <div className="mt-1 flex flex-col gap-0.5 border-l border-current/25 pl-1.5">
-                        {(item.tasks || []).map((task) => (
-                          <button
-                            key={task.id}
-                            onClick={() => setSelectedTaskId(task.id)}
-                            className="whitespace-normal break-words rounded bg-black/15 px-1 py-0.5 text-left leading-snug opacity-90 hover:bg-black/25"
-                          >
-                            {task.parentId ? "↳ " : "・"}{task.title}
-                          </button>
-                        ))}
-                      </div>
+                  item.type === "repeat" ? (
+                    <div
+                      key={item.id}
+                      data-repeat-entry={item.title}
+                      title="繰り返しの予定"
+                      className={classNames("whitespace-normal break-words rounded border p-1 text-[10px] font-semibold leading-snug", repeatTone(item.colorKey).tag)}
+                    >
+                      ↺ {item.title}
                     </div>
                   ) : (
                     <button
                       key={item.id}
                       onClick={() => setSelectedTaskId(item.id)}
-                      className={classNames("whitespace-normal break-words rounded border px-1.5 py-0.5 text-left text-[10px] leading-snug", categoryTone(item.category || "").tag)}
+                      className={classNames("whitespace-normal break-words rounded border px-1.5 py-0.5 text-left text-[10px] leading-snug", repeatTone("").tag)}
                     >
                       {item.calendarFromToday ? "Today / " : ""}{item.title}
                     </button>
@@ -9629,11 +9040,10 @@ function CalendarView({ month, setMonth, tasks, projectRules, categoryTone, setS
 }
 
 
-function TaskInspector({ task, taskMap, categories, projectsByCategory, upsertTask, removeTask, addTask, onClose }) {
+function TaskInspector({ task, taskMap, upsertTask, removeTask, addTask, onClose }) {
   const [subTitle, setSubTitle] = useState("");
   if (!task) return null;
   const parent = task.parentId ? taskMap.get(task.parentId) : null;
-  const siblingProjects = projectsByCategory[task.category] || [];
   function createSubTask() {
     // 子の一覧の下の欄から足すので、いちばん下の子にする
     const created = addTask({ title: subTitle, parentId: task.id, atEnd: true });
@@ -9655,8 +9065,6 @@ function TaskInspector({ task, taskMap, categories, projectsByCategory, upsertTa
         <button onClick={onClose} className="rounded-full border border-white/10 p-1.5 text-neutral-400 transition hover:bg-white/10 hover:ts-text"><X className="h-3.5 w-3.5" /></button>
       </div>
       <div className="space-y-2">
-        <PropertyRow label="Category"><select value={task.category || ""} onChange={(event) => { const category = event.target.value; upsertTask({ id: task.id, category, project: category ? (projectsByCategory[category]?.[0] || task.project) : "", plain: !category }); }} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none"><option value="">{NO_CATEGORY_LABEL}</option>{categories.map((cat) => <option key={cat.key} value={cat.key}>{cat.key}</option>)}</select></PropertyRow>
-        <PropertyRow label="Project"><select value={task.project || ""} onChange={(event) => upsertTask({ id: task.id, project: event.target.value, plain: !task.category && !event.target.value })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none"><option value="">{task.category ? "（未選択）" : NO_CATEGORY_LABEL}</option>{siblingProjects.map((project) => <option key={project} value={project}>{project}</option>)}{task.project && !siblingProjects.includes(task.project) && <option value={task.project}>{task.project}</option>}</select></PropertyRow>
         <PropertyRow label="Status"><select value={task.status} onChange={(event) => upsertTask({ id: task.id, status: event.target.value })} className="min-w-0 w-full rounded-lg border border-white/10 bg-black/25 px-2 py-1.5 text-xs outline-none"><option>未着手</option><option>進行中</option><option>完了</option></select></PropertyRow>
         <PropertyRow label="Due"><DueDatePicker value={task.dueDate || ""} onChange={(v) => upsertTask({ id: task.id, dueDate: v })} /></PropertyRow>
         {(() => {

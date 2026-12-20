@@ -293,15 +293,11 @@ test.describe("帯の名前の後ろの札", () => {
     stock: false, stockViewId: null, style: null, pageId: null, rowKey: null, col: 0, colWidth: null, ...over,
   });
 
-  test("プロジェクトのタスクの帯には、名前の後ろにプロジェクトの札が付く", async ({ page, seed }) => {
+  test("古い所属が残っているタスクの帯にも、プロジェクトの札は付けない", async ({ page, seed }) => {
     await seed({ tasks: [due("s1", "リリカラさんNDAつくる", { category: "WORK", project: "BETA", plain: false })] });
-    const chip = bar(page).locator('[data-project-chip="BETA"]');
-    await expect(chip).toBeVisible();
-    // 名前のすぐ後ろ（同じ行で右側）
-    const name = await bar(page).locator("[data-span-label]").boundingBox();
-    const c = await chip.boundingBox();
-    expect(c.x).toBeGreaterThan(name.x);
-    expect(Math.abs((c.y + c.height / 2) - (name.y + name.height / 2))).toBeLessThan(6);
+    await expect(bar(page).locator("[data-span-label]")).toContainText("リリカラさんNDAつくる");
+    await expect(bar(page).locator("[data-project-chip]")).toHaveCount(0);
+    await expect(bar(page)).not.toContainText("BETA");
   });
 
   test("PJ の箱から持ってきたタスクの帯には、箱の見出しの色の札が付く", async ({ page, seed }) => {
